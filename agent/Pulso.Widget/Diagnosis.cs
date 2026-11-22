@@ -1,0 +1,191 @@
+using System.Text.RegularExpressions;
+using System.Windows.Media;
+
+namespace Pulso.Widget;
+
+/// <summary>
+/// A session explained in sentences: how it went against your usual in that game, what the stutters were, who was busy
+/// when they happened, temperatures, memory, network, how the game ran over time, the moments you marked, and what to
+/// try next. Only what the data shows; a hint is called a hint.
+/// </summary>
+public static partial class Diagnosis
+{
+    public enum Kind { Good, Info, Warn, Bad }
+    public sealed record Item(Kind Kind, string Title, string Text, double? SeekT = null);
+    public sealed record Result(List<Item> Items, List<string> Try);
+
+    /// <summary>The PC's RAM (from the live feed), to judge how full it got.</summary>
+    public static double? RamTotal { get; set; }
+
+    public static Color Tone(Kind k) => k switch { Kind.Good => Palette.Pos, Kind.Warn => Palette.Warn, Kind.Bad => Palette.Neg, _ => Palette.Frames };
+
+    [GeneratedRegex(@"\(([^()\s]+?\.exe) usaba (\d+) %")]
+    private static partial Regex BusyRx();
+
+    public static Result Of(SessionRow s, SeriesData d, History.Averages? avg, List<double> marks)
+    {
+        var items = new List<Item>();
+        var tryList = new List<string>();
+        var game = History.Game(s.Game).Name;
+        string Pct(double x) => $"{Palette.Num(Math.Abs(x) * 100, 0)} %";
+
+        // ---- performance against the usual in this game
+        if (avg is { Low: { } aLow } && s.Low is { } low)
+        {
+            var ch = (low - aLow) / aLow;
+            var kind = ch >= 0.03 ? Kind.Good : ch <= -0.05 ? Kind.Bad : Kind.Info;
+            var how = Math.Abs(ch) < 0.03 ? "en tu media" : ch > 0 ? $"un {Pct(ch)} por encima de tu media" : $"un {Pct(ch)} por debajo de tu media";
+            items.Add(new(kind, "Rendimiento", $"1% low de {Palette.Num(low, 0)} FPS, {how} en {game} ({Palette.Num(aLow, 0)}). FPS medio {Palette.Num(s.Fps, 0)}."));
+        }
+        else items.Add(new(Kind.Info, "Rendimiento", $"FPS medio {Palette.Num(s.Fps, 0)}, 1% low {Palette.Num(s.Low, 0)}. Primera sesión de {game}: servirá de referencia para las siguientes."));
+
+        // ---- stutters: how many, against the usual
+        var perMin = s.Minutes > 0 ? s.Stutters / s.Minutes : 0;
+        if (s.Stutters == 0) items.Add(new(Kind.Good, "Tirones", "Ningún frame pasó de 25 ms en toda la sesión."));
+        else
+        {
+            var text = $"{s.Stutters} {Fmt.Plural(s.Stutters, "tirón", "tirones")}, {Palette.Num(perMin, 1)} por minuto";
+            var kind = perMin < 0.2 ? Kind.Good : Kind.Warn;
+            if (avg is { StuttersPerHour: > 0 } a)
+            {
+                var usual = a.StuttersPerHour / 60;
+                var ch = (perMin - usual) / usual;
+                text += Math.Abs(ch) < 0.15 ? $": lo mismo que de costumbre ({Palette.Num(usual, 1)})" : ch > 0 ? $": más que de costumbre ({Palette.Num(usual, 1)})" : $": menos que de costumbre ({Palette.Num(usual, 1)})";
+                kind = ch > 0.3 ? Kind.Bad : ch < -0.15 ? Kind.Good : perMin < 0.2 ? Kind.Good : Kind.Warn;
+            }
+            // pauses of half a second or more are almost always loading screens (between matches), not stutters in play
+            var loads = d.Events.Count(e => e.Ms >= 500);
+            var worst = d.Events.Where(e => e.Ms < 500).MaxBy(e => e.Ms);
+            if (worst is not null) text += $". El peor en juego, de {Palette.Num(worst.Ms, 0)} ms, a los {Fmt.Mmss(worst.T)}.";
+            if (loads > 0) text += $" Además, {loads} {Fmt.Plural(loads, "pausa", "pausas")} de más de medio segundo: casi seguro cargas de partida, no tirones jugando.";
+            items.Add(new(kind, "Tirones", text, worst?.T));
+        }
+
+        // ---- what kind of stutter
+        if (d.Events.Count > 0)
+        {
+            var byCause = d.Events.GroupBy(e => e.Cause).OrderByDescending(g => g.Count()).ToList();
+            var top = byCause[0];
+            var share = (double)top.Count() / d.Events.Count;
+            var what = top.Key switch
+            {
+                "Pico de CPU" => "el juego tardó en preparar el frame y la GPU se quedó esperando: el freno está en el lado del procesador",
+                "Pico de GPU" => "la GPU tardó en dibujar el frame",
+                "Pico de ping" => "la red: el ping se disparó",
+                var k when k.StartsWith("Carga", StringComparison.OrdinalIgnoreCase) => "cargas del juego (lectura de disco)",
+                var k => Low(k),
+            };
+            items.Add(new(Kind.Info, "Causa", share > 0.95
+                ? $"Todos fueron «{Low(top.Key)}»: {what}."
+                : $"El {Pct(share)} fueron «{Low(top.Key)}»: {what}." + (byCause.Count > 1 ? $" El resto, {string.Join(", ", byCause.Skip(1).Take(2).Select(g => $"{Low(g.Key)} ({g.Count()})"))}." : "")));
+
+            // who else was busy at those moments
+            var busy = d.Events.Select(e => BusyRx().Match(e.Detail)).Where(m => m.Success).GroupBy(m => m.Groups[1].Value)
+                .Select(g => (Name: g.Key, N: g.Count())).OrderByDescending(x => x.N).ToList();
+            if (busy.Count > 0)
+            {
+                var named = string.Join(", ", busy.Take(3).Select(b => $"{b.Name} en {b.N}"));
+                var topShare = (double)busy[0].N / d.Events.Count;
+                items.Add(new(topShare >= 0.2 ? Kind.Warn : Kind.Info, "Otros programas",
+                    $"Ocupados durante los tirones: {named}. Es una pista, no una prueba: Pulso solo los mira cuando hay un tirón, no cuando va todo bien."));
+                if (topShare >= 0.15 && top.Key == "Pico de CPU")
+                    tryList.Add($"Cierra {string.Join(" y ", busy.Take(2).Select(b => b.Name))} en la próxima partida y compara las dos sesiones con «Comparar».");
+            }
+
+            // the worst burst: most stutters inside two minutes
+            var ev = d.Events.OrderBy(e => e.T).ToList();
+            int best = 0, bi = 0;
+            for (int i = 0, j = 0; i < ev.Count; i++)
+            {
+                while (ev[i].T - ev[j].T > 120) j++;
+                if (i - j + 1 > best) { best = i - j + 1; bi = j; }
+            }
+            if (best >= 8)
+                items.Add(new(Kind.Warn, "Racha", $"La peor racha: {best} tirones en dos minutos, a partir de {Fmt.Mmss(ev[bi].T)}. Suele coincidir con peleas o zonas cargadas.", ev[bi].T));
+        }
+
+        // ---- temperatures
+        var gpuMax = Max(d.Gpu) ?? s.GpuMax; var cpuMax = Max(d.Cpu) ?? s.CpuMax;
+        if (gpuMax >= 83 || cpuMax >= 85)
+        {
+            var parts = new List<string>();
+            if (gpuMax >= 83) parts.Add($"la GPU llegó a {Palette.Num(gpuMax, 0)} °C");
+            if (cpuMax >= 85) parts.Add($"la CPU llegó a {Palette.Num(cpuMax, 0)} °C");
+            items.Add(new(gpuMax >= 87 || cpuMax >= 89 ? Kind.Bad : Kind.Warn, "Temperaturas", char.ToUpper(parts[0][0]) + string.Join(" y ", parts)[1..] + ": cerca de su límite; a partir de ahí baja la frecuencia sola."));
+            tryList.Add("Revisa la curva de los ventiladores y que el aire de la caja salga bien.");
+        }
+        else if (gpuMax is not null || cpuMax is not null)
+            items.Add(new(Kind.Good, "Temperaturas", $"Bien: GPU máx. {Palette.Num(gpuMax, 0)} °C, CPU máx. {Palette.Num(cpuMax, 0)} °C."));
+
+        // ---- memory
+        var faults = d.T.Select((t, i) => (t, hf: d.HardFaults.ElementAtOrDefault(i))).Count(x => x.t > 60 && x.hf >= 300);
+        var ramPeak = Max(d.Ram) ?? s.RamMax;
+        var gamePeak = Max(d.GameRam) ?? s.GameRamMax;
+        if (faults > 0 || (RamTotal is > 0 && ramPeak / RamTotal >= 0.9))
+        {
+            var text = faults > 0 ? $"El juego leyó de disco {faults} {Fmt.Plural(faults, "vez", "veces")} después de cargar: le faltó memoria o Windows la movió al archivo de paginación." : "";
+            if (RamTotal is > 0 && ramPeak / RamTotal >= 0.9) text += (text == "" ? "" : " ") + $"El PC llegó a {Palette.Num(ramPeak, 1)} de {Palette.Num(RamTotal, 0)} GB.";
+            items.Add(new(Kind.Warn, "Memoria", text));
+            tryList.Add("Cierra programas que usen mucha memoria antes de jugar (el navegador suele ser el primero).");
+        }
+        else if (gamePeak is not null)
+            items.Add(new(Kind.Good, "Memoria", $"Sin problemas: el juego usó hasta {Palette.Num(gamePeak, 1)} GB y el PC hasta {Palette.Num(ramPeak, 1)} GB, sin leer de disco."));
+
+        // ---- network
+        var pings = d.Ping.Where(p => p is not null).Select(p => p!.Value).ToList();
+        if (s.Ping is not null && pings.Count > 5)
+        {
+            var mean = pings.Average();
+            var jitter = Math.Sqrt(pings.Average(p => (p - mean) * (p - mean)));
+            var spikes = d.Events.Count(e => e.Cause == "Pico de ping");
+            var kind = mean > 80 || spikes >= 5 ? Kind.Warn : Kind.Good;
+            items.Add(new(kind, "Red", $"Ping medio {Palette.Num(mean, 0)} ms, variación {Palette.Num(jitter, 1)} ms" + (spikes > 0 ? $", {spikes} {Fmt.Plural(spikes, "pico", "picos")}." : ", sin picos.")));
+            if (spikes >= 5) tryList.Add("Los picos de ping vienen de la red: comprueba si algo descarga en segundo plano o si va por Wi-Fi.");
+        }
+
+        // ---- over time: did it get worse towards the end?
+        if (d.N >= 30)
+        {
+            var useful = Enumerable.Range(0, d.N).Where(i => d.T[i] > 60 && d.Fps[i] is not null).ToList();
+            if (useful.Count >= 30)
+            {
+                var third = useful.Count / 3;
+                double first = useful.Take(third).Average(i => d.Fps[i]!.Value), last = useful.Skip(2 * third).Average(i => d.Fps[i]!.Value);
+                var ch = (last - first) / first;
+                if (ch <= -0.10)
+                {
+                    var text = $"El FPS bajó un {Pct(ch)} hacia el final ({Palette.Num(first, 0)} → {Palette.Num(last, 0)}).";
+                    var gr = useful.Where(i => d.GameRam.ElementAtOrDefault(i) is not null).ToList();
+                    if (gr.Count > 30)
+                    {
+                        double g0 = gr.Take(gr.Count / 3).Average(i => d.GameRam[i]!.Value), g1 = gr.Skip(2 * gr.Count / 3).Average(i => d.GameRam[i]!.Value);
+                        if (g1 > g0 * 1.3) text += $" A la vez, la RAM del juego creció de {Palette.Num(g0, 1)} a {Palette.Num(g1, 1)} GB: podría ser una fuga de memoria del juego.";
+                    }
+                    items.Add(new(Kind.Warn, "A lo largo de la partida", text));
+                }
+                else items.Add(new(Kind.Good, "A lo largo de la partida", "El rendimiento se mantuvo de principio a fin."));
+            }
+        }
+
+        // ---- the moments the user marked
+        foreach (var (m, k) in marks.Select((m, k) => (m, k)))
+        {
+            var near = d.Events.Where(e => e.T >= m - 15 && e.T <= m + 3).ToList();
+            var text = near.Count > 0
+                ? $"{near.Count} {Fmt.Plural(near.Count, "tirón", "tirones")} en los 15 s antes; el peor de {Palette.Num(near.Max(e => e.Ms), 0)} ms ({Low(near.MaxBy(e => e.Ms)!.Cause)})."
+                : "Sin tirones en los 15 s antes: lo que notaste no fue un frame lento (quizá red, sonido o el propio juego).";
+            var i = d.IndexAt(m);
+            if (d.Ping.ElementAtOrDefault(i) is { } p && near.Count == 0) text += $" Ping en ese momento: {Palette.Num(p, 0)} ms.";
+            items.Add(new(near.Count > 0 ? Kind.Warn : Kind.Info, $"Tu marca {k + 1} · {Fmt.Mmss(m)}", text, m));
+        }
+
+        if (tryList.Count == 0 && s.Stutters > 0 && perMin >= 0.5)
+            tryList.Add("Si cambias algo (drivers, programas abiertos, ajustes), juega otra partida y compáralas con «Comparar»: así sabrás si ha servido.");
+        return new Result(items, tryList);
+    }
+
+    /// <summary>"Pico de CPU" → "pico de CPU": only the first letter, never an acronym.</summary>
+    public static string Low(string s) => s.Length == 0 ? s : char.ToLower(s[0], Palette.Es) + s[1..];
+
+    private static double? Max(double?[] xs) { double? m = null; foreach (var x in xs) if (x is { } v && (m is null || v > m)) m = v; return m; }
+}

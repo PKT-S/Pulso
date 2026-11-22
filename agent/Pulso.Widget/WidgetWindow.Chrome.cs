@@ -1,0 +1,293 @@
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Interop;
+using System.Windows.Media;
+
+namespace Pulso.Widget;
+
+/// <summary>The window's behaviour: moved and resized by hand (no snap, never maximised, kept on screen), never
+/// takes focus, out of Alt+Tab; options menu and saved position.</summary>
+public sealed partial class WidgetWindow
+{
+    /// <summary>Wires moving (anywhere on the panel) and resizing (any edge or corner).</summary>
+    private void HookMouse()
+    {
+        // Moved and resized by hand: Windows' own move would snap the window to full screen at the top edge.
+        MouseLeftButtonDown += (_, e) =>
+        {
+            var edges = Edges(e.GetPosition(this));
+            Tr($"down pos={e.GetPosition(this)} edges={edges} clicks={e.ClickCount}");
+            if (e.ClickCount == 2 && edges == 0) { OpenDashboard(); return; }
+            if (_set.Locked) return;
+            GetCursorPos(out _dragFrom); GetWindowRect(Hwnd, out _dragRect);
+            _edges = edges; _dragging = true; _moved = false; CaptureMouse(); e.Handled = true;
+        };
+        MouseMove += (_, e) =>
+        {
+            if (!_dragging) { Cursor = _set.Locked ? null : EdgeCursor(Edges(e.GetPosition(this))); return; }
+            GetCursorPos(out var p);
+            int dx = p.X - _dragFrom.X, dy = p.Y - _dragFrom.Y;
+            if (!_moved && Math.Abs(dx) < 3 && Math.Abs(dy) < 3) return;
+            _moved = true;
+            if (_edges == 0) MoveBy(p, dx, dy); else ResizeBy(dx, dy);
+        };
+        MouseLeave += (_, _) => { if (!_dragging) Cursor = null; };
+        MouseLeftButtonUp += (_, _) => { Tr("up"); EndDrag(); };
+        LostMouseCapture += (_, _) => { Tr("lost"); EndDrag(); };
+        StateChanged += (_, _) => { if (WindowState != WindowState.Normal) WindowState = WindowState.Normal; };
+        SourceInitialized += (_, _) =>
+        {
+            NoActivate();
+            HwndSource.FromHwnd(Hwnd)?.AddHook(WndProc);
+            // Windows 11: rounded corners and a hairline edge drawn by the compositor.
+            int round = 2, edge = 0x00342a2a; // DWMWCP_ROUND; COLORREF 0x00BBGGRR = #2a2a34
+            DwmSetWindowAttribute(Hwnd, 33, ref round, 4);
+            DwmSetWindowAttribute(Hwnd, 34, ref edge, 4);
+            ApplyOpacity(_set.Opacity);
+            UpdateHz();
+            RegisterMarkKey();
+        };
+    }
+
+    // ------------------------------------------------------------------ menu, settings, window style
+    private ContextMenu BuildMenu()
+    {
+        var menu = new ContextMenu
+        {
+            Background = Palette.Brush(Palette.Hex("#1d1d24")), Foreground = Palette.Brush(Palette.Text),
+            BorderBrush = Palette.Brush(Palette.Hex("#2e2e38")), FontFamily = Palette.Sans,
+        };
+        MenuItem Item(string text, Action act, bool? check = null)
+        {
+            var mi = new MenuItem { Header = text, Foreground = Palette.Brush(Palette.Text) };
+            if (check is { } c) { mi.IsCheckable = true; mi.IsChecked = c; }
+            mi.Click += (_, _) => act();
+            return mi;
+        }
+        menu.Items.Add(Item("Análisis", Analysis));
+        menu.Items.Add(Item("Abrir la web de Pulso", OpenDashboard));
+        menu.Items.Add(new Separator());
+        menu.Items.Add(Item("Avisos en partida", () => { _set.Alerts = !_set.Alerts; Save(); }, _set.Alerts));
+        var key = new MenuItem { Header = "Marcar un momento", IsEnabled = false, Foreground = Palette.Brush(Palette.Muted) };
+        menu.Opened += (_, _) => key.Header = _markKey is { } k ? $"Marcar un momento: {k}" : "Marcar un momento: otro programa usa las teclas";
+        menu.Items.Add(key);
+        // which header is the CPU cooler's fans: the motherboard cannot tell a radiator from a case fan
+        var fans = new MenuItem { Header = "Ventiladores de la CPU", Foreground = Palette.Brush(Palette.Text) };
+        menu.Opened += (_, _) =>
+        {
+            fans.Items.Clear();
+            void Pick(string label, string? choice) => fans.Items.Add(Item(label, () => { _set.CpuFan = CoolerFans.Choice = choice; Save(); Render(_last); }, _set.CpuFan == choice));
+            Pick("Automático: bomba y el más rápido", null);
+            var heads = _last?.Raw is { } raw && raw.Is() ? CoolerFans.Read(raw.O("cpu")) : [];
+            foreach (var h in heads.Where(h => !CoolerFans.IsPump(h)))
+                Pick($"{CoolerFans.Spanish(h.Name)} ({Palette.Num(h.Rpm, 0)} rpm)", h.Name);
+            Pick("Solo la bomba", "pump");
+            fans.IsEnabled = heads.Length > 0;
+        };
+        menu.Items.Add(fans);
+        menu.Items.Add(new Separator());
+        var op = new MenuItem { Header = "Opacidad", Foreground = Palette.Brush(Palette.Text) };
+        foreach (var v in new[] { 1.0, 0.9, 0.8, 0.7, 0.6 })
+            op.Items.Add(Item($"{v * 100:0} %", () => { ApplyOpacity(v); _set.Opacity = v; Save(); }));
+        menu.Items.Add(op);
+        menu.Items.Add(Item("Siempre encima", () => { _set.Topmost = !_set.Topmost; Topmost = _set.Topmost; Save(); }, _set.Topmost));
+        menu.Items.Add(Item("Fijar posición", () => { _set.Locked = !_set.Locked; Save(); }, _set.Locked));
+        menu.Items.Add(Item("Vista completa, como la web", FullSize));
+        menu.Items.Add(Item("Restablecer tamaño", ResetSize));
+        menu.Items.Add(new Separator());
+        menu.Items.Add(Item("Cerrar widget", Close));
+        return menu;
+    }
+
+    private static void OpenDashboard()
+    {
+        try { Process.Start(new ProcessStartInfo("http://127.0.0.1:7461/#/live") { UseShellExecute = true }); } catch { /* no browser */ }
+    }
+
+    private void Save()
+    {
+        if (WindowState != WindowState.Normal) return;
+        _set.Left = Left; _set.Top = Top; _set.Width = Width; _set.Height = Height;
+        _set.Save();
+    }
+
+    private void NoActivate()
+    {
+        const int GWL_STYLE = -16, GWL_EXSTYLE = -20, WS_EX_NOACTIVATE = 0x08000000, WS_EX_TOOLWINDOW = 0x00000080;
+        const int WS_MAXIMIZEBOX = 0x10000, WS_MINIMIZEBOX = 0x20000;
+        SetWindowLongPtr(Hwnd, GWL_EXSTYLE, GetWindowLongPtr(Hwnd, GWL_EXSTYLE) | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW);
+        // A widget is never maximised or minimised (no Win+Up, no snap to full screen).
+        SetWindowLongPtr(Hwnd, GWL_STYLE, GetWindowLongPtr(Hwnd, GWL_STYLE) & ~(nint)(WS_MAXIMIZEBOX | WS_MINIMIZEBOX));
+    }
+
+    private nint Hwnd => new WindowInteropHelper(this).Handle;
+
+    /// <summary>Whole-window alpha (a layered window with one alpha value, composed by DWM; cheap, unlike per-pixel
+    /// transparency). Fully opaque windows are not layered at all.</summary>
+    private void ApplyOpacity(double v)
+    {
+        v = Math.Clamp(v, 0.4, 1);
+        const int GWL_EXSTYLE = -20, WS_EX_LAYERED = 0x80000;
+        var ex = GetWindowLongPtr(Hwnd, GWL_EXSTYLE);
+        if (v >= 0.999) { SetWindowLongPtr(Hwnd, GWL_EXSTYLE, ex & ~(nint)WS_EX_LAYERED); return; }
+        SetWindowLongPtr(Hwnd, GWL_EXSTYLE, ex | WS_EX_LAYERED);
+        SetLayeredWindowAttributes(Hwnd, 0, (byte)Math.Round(v * 255), 2 /* LWA_ALPHA */);
+    }
+    private bool _dragging, _moved;
+    private Pt _dragFrom;
+    private Rc _dragRect;
+
+    private const double Margin0 = 0, Grip = 8; // no margin around the panel; how far inside it an edge can be grabbed
+    private int _edges; // 1 left, 2 right, 4 top, 8 bottom
+
+    private int Edges(Point p)
+    {
+        double z = Margin0 + Grip, zc = z + 8; // corners are a little easier to catch
+        double w = ActualWidth, h = ActualHeight;
+        bool nearX = p.X < zc || p.X > w - zc, nearY = p.Y < zc || p.Y > h - zc;
+        var e = 0;
+        if (p.X < z || (nearY && p.X < zc)) e |= 1; else if (p.X > w - z || (nearY && p.X > w - zc)) e |= 2;
+        if (p.Y < z || (nearX && p.Y < zc)) e |= 4; else if (p.Y > h - z || (nearX && p.Y > h - zc)) e |= 8;
+        return e;
+    }
+
+    private static Cursor? EdgeCursor(int e) => e switch
+    {
+        1 or 2 => Cursors.SizeWE,
+        4 or 8 => Cursors.SizeNS,
+        5 or 10 => Cursors.SizeNWSE,
+        6 or 9 => Cursors.SizeNESW,
+        _ => null,
+    };
+
+    /// <summary>Moves with the cursor, kept inside the screen under the cursor and pulled onto its edges.</summary>
+    private void MoveBy(Pt cursor, int dx, int dy)
+    {
+        int w = _dragRect.R - _dragRect.L, h = _dragRect.B - _dragRect.T, x = _dragRect.L + dx, y = _dragRect.T + dy;
+        var wa = WorkAreaPx(MonitorFromPoint(cursor, 2));
+        var m = Px(Margin0);
+        const int pull = 16;
+        if (Math.Abs(x + m - wa.L) < pull) x = wa.L - m; else if (Math.Abs(x + w - m - wa.R) < pull) x = wa.R - w + m;
+        if (Math.Abs(y + m - wa.T) < pull) y = wa.T - m; else if (Math.Abs(y + h - m - wa.B) < pull) y = wa.B - h + m;
+        x = Math.Clamp(x, wa.L - m, Math.Max(wa.L - m, wa.R - w + m));
+        y = Math.Clamp(y, wa.T - m, Math.Max(wa.T - m, wa.B - h + m));
+        SetWindowPos(Hwnd, 0, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+    }
+
+    /// <summary>Resizes from the grabbed edges, between the minimum size and the whole screen, never past its edges.</summary>
+    private void ResizeBy(int dx, int dy)
+    {
+        var wa = WorkAreaPx(MonitorFromWindow(Hwnd, 2));
+        int m = Px(Margin0);
+        int minW = Px(MinWidth), minH = Px(MinHeight);
+        int maxW = wa.R - wa.L + 2 * m, maxH = wa.B - wa.T + 2 * m;
+        int l = _dragRect.L, t = _dragRect.T, r = _dragRect.R, b = _dragRect.B;
+        if ((_edges & 1) != 0) l = Math.Clamp(l + dx, Math.Max(wa.L - m, r - maxW), r - minW);
+        if ((_edges & 2) != 0) r = Math.Clamp(r + dx, l + minW, Math.Max(l + minW, Math.Min(wa.R + m, l + maxW)));
+        if ((_edges & 4) != 0) t = Math.Clamp(t + dy, Math.Max(wa.T - m, b - maxH), b - minH);
+        if ((_edges & 8) != 0) b = Math.Clamp(b + dy, t + minH, Math.Max(t + minH, Math.Min(wa.B + m, t + maxH)));
+        SetWindowPos(Hwnd, 0, l, t, r - l, b - t, SWP_NOZORDER | SWP_NOACTIVATE);
+    }
+
+    private int Px(double dip) => (int)Math.Round(dip * VisualTreeHelper.GetDpi(this).DpiScaleX);
+
+    private static readonly string? TraceFile = Environment.GetEnvironmentVariable("PULSO_WIDGET_TRACE");
+    private static void Tr(string m) { if (TraceFile is not null) System.IO.File.AppendAllText(TraceFile, $"{DateTime.Now:HH:mm:ss.fff} {m}\n"); }
+
+    private void EndDrag()
+    {
+        if (!_dragging) return;
+        _dragging = false; _edges = 0;
+        if (IsMouseCaptured) ReleaseMouseCapture();
+        if (_moved) { Save(); UpdateHz(); }
+    }
+
+    /// <summary>Times the animations to the refresh rate of the screen the widget is on (a 240 Hz main screen, a 60 Hz second one).</summary>
+    private unsafe void UpdateHz()
+    {
+        var mi = stackalloc int[26]; // MONITORINFOEXW: 40 bytes, then the device name (32 UTF-16 chars)
+        mi[0] = 104;
+        if (GetMonitorInfoW(MonitorFromWindow(Hwnd, 2), mi) == 0) return;
+        var name = new string((char*)(mi + 10));
+        var dm = stackalloc byte[220]; // DEVMODEW
+        new Span<byte>(dm, 220).Clear();
+        *(short*)(dm + 68) = 220;
+        if (EnumDisplaySettingsW(name, -1, dm) == 0) return;
+        var hz = *(int*)(dm + 184);
+        Tr($"screen {name} {hz} Hz");
+        if (hz > 1) Motion.SetHz(hz);
+    }
+
+    /// <summary>Largest size: the screen's work area (the full view can take half the screen, or all of a second one).
+    /// Maximise and minimise requests are refused.</summary>
+    private nint WndProc(nint hwnd, int msg, nint wParam, nint lParam, ref bool handled)
+    {
+        const int WM_GETMINMAXINFO = 0x24, WM_SYSCOMMAND = 0x112, SC_MAXIMIZE = 0xF030, SC_MINIMIZE = 0xF020;
+        if (msg == 0x7E) UpdateHz(); // WM_DISPLAYCHANGE
+        if (msg == 0x312 && (int)wParam == HotkeyId) { OnMarkKey(); handled = true; return 0; } // WM_HOTKEY
+        if (msg == WM_GETMINMAXINFO)
+        {
+            var wa = WorkAreaPx(MonitorFromWindow(hwnd, 2));
+            var m = 2 * Px(Margin0);
+            Marshal.WriteInt32(lParam, 32, wa.R - wa.L + m);
+            Marshal.WriteInt32(lParam, 36, wa.B - wa.T + m);
+        }
+        else if (msg == WM_SYSCOMMAND && ((int)wParam & 0xFFF0) is SC_MAXIMIZE or SC_MINIMIZE) handled = true;
+        return 0;
+    }
+
+    /// <summary>Back to the default size, top right of the screen it is on.</summary>
+    private void ResetSize()
+    {
+        var wa = WorkAreaPx(MonitorFromWindow(Hwnd, 2));
+        var k = VisualTreeHelper.GetDpi(this).DpiScaleX;
+        int w = (int)(Settings.DefaultWidth * k), h = (int)(Settings.DefaultHeight * k), m = Px(Margin0);
+        SetWindowPos(Hwnd, 0, wa.R - w + m - (int)(16 * k), wa.T - m + (int)(16 * k), w, h, SWP_NOZORDER | SWP_NOACTIVATE);
+        Save();
+    }
+
+    /// <summary>The dashboard's page at its own size: 1680 × 800 on a landscape screen (fewer if it is smaller), most of a
+    /// portrait one; kept where it is as far as the screen allows.</summary>
+    private void FullSize()
+    {
+        var wa = WorkAreaPx(MonitorFromWindow(Hwnd, 2));
+        var k = VisualTreeHelper.GetDpi(this).DpiScaleX;
+        int waW = wa.R - wa.L, waH = wa.B - wa.T, edge = (int)(16 * k);
+        int w, h;
+        if (waH > waW) { w = waW - 2 * edge; h = Math.Min(waH - 2 * edge, (int)(w * 1.45)); }
+        else { w = Math.Min(waW - 2 * edge, (int)(1680 * k)); h = Math.Min(waH - 2 * edge, (int)(800 * k)); }
+        GetWindowRect(Hwnd, out var r);
+        int x = Math.Clamp(r.L, wa.L + edge, Math.Max(wa.L + edge, wa.R - w - edge)), y = Math.Clamp(r.T, wa.T + edge, Math.Max(wa.T + edge, wa.B - h - edge));
+        SetWindowPos(Hwnd, 0, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
+        Save();
+        UpdateHz();
+    }
+
+    private static unsafe Rc WorkAreaPx(nint monitor)
+    {
+        var info = stackalloc int[10];
+        info[0] = 40;
+        if (monitor == 0 || GetMonitorInfoW(monitor, info) == 0) return new Rc { L = 0, T = 0, R = 1920, B = 1080 };
+        return new Rc { L = info[5], T = info[6], R = info[7], B = info[8] }; // rcWork
+    }
+
+    [StructLayout(LayoutKind.Sequential)] private struct Pt { public int X, Y; }
+    [StructLayout(LayoutKind.Sequential)] private struct Rc { public int L, T, R, B; }
+    private const uint SWP_NOSIZE = 0x1, SWP_NOZORDER = 0x4, SWP_NOACTIVATE = 0x10;
+
+    [LibraryImport("user32.dll")][return: MarshalAs(UnmanagedType.Bool)] private static partial bool GetCursorPos(out Pt p);
+    [LibraryImport("user32.dll")][return: MarshalAs(UnmanagedType.Bool)] private static partial bool GetWindowRect(nint hwnd, out Rc r);
+    [LibraryImport("user32.dll")][return: MarshalAs(UnmanagedType.Bool)] private static partial bool SetWindowPos(nint hwnd, nint after, int x, int y, int cx, int cy, uint flags);
+    [LibraryImport("user32.dll")] private static partial nint MonitorFromPoint(Pt p, uint flags);
+    [LibraryImport("user32.dll")] private static partial nint MonitorFromWindow(nint hwnd, uint flags);
+    [LibraryImport("user32.dll")] private static unsafe partial int GetMonitorInfoW(nint monitor, int* info);
+
+    [LibraryImport("user32.dll", StringMarshalling = StringMarshalling.Utf16)] private static unsafe partial int EnumDisplaySettingsW(string device, int mode, byte* devMode);
+    [LibraryImport("dwmapi.dll")] private static partial int DwmSetWindowAttribute(nint hwnd, int attr, ref int value, int size);
+    [LibraryImport("user32.dll")][return: MarshalAs(UnmanagedType.Bool)] private static partial bool SetLayeredWindowAttributes(nint hwnd, uint key, byte alpha, uint flags);
+    [LibraryImport("user32.dll", EntryPoint = "GetWindowLongPtrW")] private static partial nint GetWindowLongPtr(nint hwnd, int index);
+    [LibraryImport("user32.dll", EntryPoint = "SetWindowLongPtrW")] private static partial nint SetWindowLongPtr(nint hwnd, int index, nint value);
+}

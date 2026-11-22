@@ -1,0 +1,11 @@
+{
+  "name": "Pulso",
+  "short_name": "Pulso",
+  "description": "Rendimiento de tus sesiones de juego: frametimes, temperaturas, red e historial.",
+  "start_url": "/#/live",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#171719",
+  "theme_color": "#171719",
+  "icons": [{ "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }]
+}

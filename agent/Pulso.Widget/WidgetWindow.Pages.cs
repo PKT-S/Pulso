@@ -1,0 +1,184 @@
+using System.Runtime.InteropServices;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+
+namespace Pulso.Widget;
+
+/// <summary>
+/// The pages beside «En vivo» (Análisis, a session, a comparison) and the switch between them. On «En vivo» the window
+/// is the widget (on top, never takes focus, out of Alt+Tab); on any other page it behaves like an ordinary window
+/// (taskbar, Alt+Tab, keyboard, not on top), because those pages are read with the mouse, outside the game.
+/// </summary>
+public sealed partial class WidgetWindow : INav
+{
+    private enum PageKind { Live, Analysis, Session, Picker, Compare }
+    private PageKind _page = PageKind.Live;
+    private readonly Grid _app = new();          // the page shown in the full view, scaled with the window
+    private readonly TipLayer _tips = new();
+    private readonly NavTabs _tabs = new();        // «En vivo» / «Análisis», as the dashboard's rail buttons
+    private AnalysisView? _analysis;
+    private Page? _current;
+    private readonly Stack<Func<Page>> _back = new();
+    private bool _interactive;
+
+    private void InitPages()
+    {
+        TipLayer.Current = _tips;
+        _app.LayoutTransform = _fullScale;
+        _tabs.Changed += v => { if (v) Analysis(); else Live(); };
+        PutTabs(_full.TabsSlot);
+        // Test aid (with a demo): PULSO_WIDGET_PAGE=analysis | session[:id] | compare opens that page at start.
+        if (Program.Demo && Environment.GetEnvironmentVariable("PULSO_WIDGET_PAGE") is { } start)
+            Loaded += async (_, _) =>
+            {
+                await Task.Delay(400);
+                if (start == "analysis") { Analysis(); return; }
+                await History.Load();
+                var last = History.Sessions.LastOrDefault();
+                if (start.StartsWith("session") && last is not null)
+                    Session(start.Split(':') is [_, var id] && History.ById(long.Parse(id)) is { } s0 ? s0 : last);
+                else if (start == "compare" && History.Sessions.Count > 1) Compare(History.Sessions[^2], last!);
+            };
+        // Test aid (with a demo): PULSO_WIDGET_TOGGLE=1 switches «En vivo» ↔ «Análisis» every 3 s, as a click on the tabs.
+        if (Program.Demo && Environment.GetEnvironmentVariable("PULSO_WIDGET_TOGGLE") == "1")
+        {
+            var flip = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(3) };
+            flip.Tick += (_, _) => { Tr($"toggle to {(_page == PageKind.Live ? "analysis" : "live")}"); _tabs.Pick(_page == PageKind.Live, true); };
+            flip.Start();
+        }
+        PreviewKeyDown += (_, e) =>
+        {
+            if (_page == PageKind.Live) return;
+            if (e.Key == Key.Escape) { e.Handled = true; Back(); return; }
+            _current?.Key(e);
+        };
+    }
+
+    private void ShowInApp(UIElement page)
+    {
+        _tips.Hide();
+        foreach (UIElement c in _app.Children.Cast<UIElement>().ToList()) _app.Children.Remove(c);
+        _app.Children.Add(page); _app.Children.Add(_tips);
+    }
+
+    private void PutTabs(Border slot) { Page.Detach(_tabs); slot.Child = _tabs; }
+
+    /// <summary>The live view: the window goes back to being the widget.</summary>
+    public void Live()
+    {
+        _page = PageKind.Live; _current = null; _back.Clear();
+        _tabs.Pick(false, false);
+        PutTabs(_full.TabsSlot);
+        if (_mode == Mode.Full) ShowInApp(_full);
+        Interactive(false);
+        Render(_last);
+    }
+
+    public void Analysis()
+    {
+        EnsureFull();
+        _analysis ??= new AnalysisView(this);
+        _back.Clear();
+        Show(_analysis, PageKind.Analysis);
+        _analysis.Reload();
+    }
+
+    public void Session(SessionRow s)
+    {
+        var from = _current;
+        if (from is not null) _back.Push(() => from);
+        Show(new SessionView(this, s), PageKind.Session);
+    }
+
+    public void PickCompare(SessionRow a)
+    {
+        var from = _current;
+        if (from is not null) _back.Push(() => from);
+        Show(new ComparePicker(this, a), PageKind.Picker);
+    }
+
+    public void Compare(SessionRow a, SessionRow b)
+    {
+        if (_page == PageKind.Picker && _back.Count > 0) { /* back from the comparison goes to the session, not the list */ }
+        else if (_current is { } from) _back.Push(() => from);
+        Show(new CompareView(this, a, b), PageKind.Compare);
+    }
+
+    /// <summary>Back one page (Esc, or a page's back button).</summary>
+    public void Back()
+    {
+        if (_back.Count > 0) { var p = _back.Pop()(); Show(p, p is AnalysisView ? PageKind.Analysis : p is SessionView ? PageKind.Session : PageKind.Compare); return; }
+        if (_page != PageKind.Analysis) Analysis(); else Live();
+    }
+
+    private void Show(Page p, PageKind k)
+    {
+        _page = k; _current = p;
+        _tabs.Pick(true, false);
+        PutTabs(p.TabsSlot);
+        if (_mode == Mode.Full) ShowInApp(p);
+        p.CacheScale = _scale;
+        Interactive(true);
+    }
+
+    /// <summary>Big enough for the pages: if the widget is small, it first takes the dashboard's size.</summary>
+    private void EnsureFull()
+    {
+        if (_mode != Mode.Full) FullSize();
+    }
+
+    /// <summary>Ordinary window (pages) or widget (live).</summary>
+    private void Interactive(bool on)
+    {
+        if (_interactive == on || Hwnd == 0) return;
+        _interactive = on;
+        const int GWL_EXSTYLE = -20, WS_EX_NOACTIVATE = 0x08000000, WS_EX_TOOLWINDOW = 0x80, WS_EX_APPWINDOW = 0x40000;
+        // Not ShowInTaskbar: WPF hides and shows the window again to apply it, which flashes. The style changes in place
+        // and the taskbar is told directly.
+        var ex = GetWindowLongPtr(Hwnd, GWL_EXSTYLE);
+        ex = on ? (ex & ~(nint)(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW)) | WS_EX_APPWINDOW : (ex | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW) & ~(nint)WS_EX_APPWINDOW;
+        SetWindowLongPtr(Hwnd, GWL_EXSTYLE, ex);
+        try
+        {
+            if (Taskbar.Value is { } tb) { if (on) tb.AddTab(Hwnd); else tb.DeleteTab(Hwnd); }
+        }
+        catch (COMException) { /* no taskbar button: still usable with Alt+Tab */ }
+        Topmost = !on && _set.Topmost;
+        if (on) { Activate(); Focus(); }
+    }
+
+    private static readonly Lazy<ITaskbarList?> Taskbar = new(() =>
+    {
+        try
+        {
+            var t = Type.GetTypeFromCLSID(new Guid("56FDF344-FD6D-11d0-958A-006097C9A090"));
+            if (t is null || Activator.CreateInstance(t) is not ITaskbarList list) return null;
+            list.HrInit();
+            return list;
+        }
+        catch (COMException) { return null; }
+    });
+
+    [ComImport, Guid("56FDF342-FD6D-11d0-958A-006097C9A090"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface ITaskbarList
+    {
+        void HrInit();
+        void AddTab(nint hwnd);
+        void DeleteTab(nint hwnd);
+        void ActivateTab(nint hwnd);
+        void SetActiveAlt(nint hwnd);
+    }
+
+    /// <summary>The pages only exist in the full view: when the window gets too small for it, back to live.</summary>
+    private void PagesLeftFull()
+    {
+        if (_page != PageKind.Live) Live();
+        foreach (UIElement c in _app.Children.Cast<UIElement>().ToList()) _app.Children.Remove(c);
+    }
+
+    private void PagesEnteredFull()
+    {
+        if (_page == PageKind.Live || _current is null) ShowInApp(_full); else ShowInApp(_current);
+    }
+}

@@ -1,0 +1,260 @@
+namespace Pulso.Agent;
+
+// Wire format for the dashboard. Nullable means "not available on this machine / right now":
+// the UI prints a dash, never a fake zero.
+
+public sealed record LiveSnapshot
+{
+    public long Now { get; set; }
+    public LiveGame? Game { get; set; }
+    /// <summary>New frames since the previous message for this client: [t seconds, frametime ms].</summary>
+    public List<double[]> Frames { get; set; } = [];
+    public double? Fps { get; set; }
+    public double? Low1 { get; set; }
+    public double? Low01 { get; set; }
+    public double? Frametime { get; set; }
+    public double? GpuBusy { get; set; }
+    public double? Latency { get; set; }
+    public double? Pacing { get; set; }
+    public GpuInfo Gpu { get; set; } = new();
+    public CpuInfo Cpu { get; set; } = new();
+    public RamInfo Ram { get; set; } = new();
+    public DiskInfo? Disk { get; set; }
+    public NetInfo Net { get; set; } = new();
+    public AgentInfo Agent { get; set; } = new();
+    public List<StutterEvent> Events { get; set; } = [];
+    public int Stutters60 { get; set; }
+}
+
+public sealed class LiveGame
+{
+    public string Name { get; set; } = "";
+    public string Exe { get; set; } = "";
+    public int Pid { get; set; }
+    public long SessionId { get; set; }
+    public long SessionStart { get; set; }
+    public bool Recording { get; set; }
+    /// <summary>Not the foreground window (alt-tab): its frames are not counted and its slow frames are not stutters.</summary>
+    public bool Background { get; set; }
+}
+
+public sealed class GpuInfo
+{
+    public string? Name { get; set; }
+    public double? Temp { get; set; }
+    public double? Hotspot { get; set; }
+    public double? Power { get; set; }
+    public double? PowerLimit { get; set; }
+    public double? Clock { get; set; }
+    /// <summary>The highest graphics clock the card allows, MHz.</summary>
+    public double? ClockMax { get; set; }
+    public double? Load { get; set; }
+    public double? Vram { get; set; }
+    public double? VramTotal { get; set; }
+    public string? Limit { get; set; }
+    public string? Driver { get; set; }
+    /// <summary>The card's fans: the fastest one's speed (0 when they stop at idle) and its duty, %.</summary>
+    public double? FanRpm { get; set; }
+    public double? FanPct { get; set; }
+}
+
+/// <summary>A fan or pump header on the motherboard that reports a speed.</summary>
+public sealed class FanInfo
+{
+    public string Name { get; set; } = "";
+    public double Rpm { get; set; }
+    public double? Pct { get; set; }
+}
+
+public sealed class CpuInfo
+{
+    public string? Name { get; set; }
+    public double? Temp { get; set; }
+    public double? Power { get; set; }
+    public double[] Cores { get; set; } = [];
+    public int Ccds { get; set; } = 1;
+    public int? VcacheCcd { get; set; }
+    public int? GameCcd { get; set; }
+    /// <summary>Average core load of each CCD (two-CCD parts).</summary>
+    public double[]? CcdLoad { get; set; }
+    /// <summary>Share (0–1) of the logical processors of the CCD without V-Cache that Windows has parked.</summary>
+    public double? OtherParked { get; set; }
+    /// <summary>The fastest core's clock now, MHz (its effective clock: what it really ran at).</summary>
+    public double? Clock { get; set; }
+    /// <summary>The CPU's top boost clock, MHz (from the model; otherwise the highest seen).</summary>
+    public double? ClockMax { get; set; }
+    /// <summary>The motherboard's fan and pump headers (an AIO's pump and radiator fans are among them). Read only.</summary>
+    public FanInfo[]? Fans { get; set; }
+}
+
+public sealed class RamInfo
+{
+    public double? Used { get; set; }
+    public double? Total { get; set; }
+    public double? Available { get; set; }
+    /// <summary>Task Manager's breakdown, GB: modified (waiting to be written), standby cache, free.</summary>
+    public double? Modified { get; set; }
+    public double? Standby { get; set; }
+    public double? Free { get; set; }
+    public double? Commit { get; set; }
+    public double? CommitLimit { get; set; }
+    /// <summary>Pages read back from disk per second, system-wide (hard faults).</summary>
+    public double? HardFaults { get; set; }
+    public RamGame? Game { get; set; }
+    /// <summary>The program using the most RAM apart from the game (and Windows itself).</summary>
+    public RamProcess? TopOther { get; set; }
+    public List<RamProcess> Top { get; set; } = [];
+    public List<RamModule> Modules { get; set; } = [];
+    /// <summary>RAM in use, one value per second, oldest first (2 min).</summary>
+    public double?[] History { get; set; } = [];
+}
+
+public sealed class RamGame
+{
+    public string Name { get; set; } = "";
+    public double? Gb { get; set; }
+    public double? HardFaults { get; set; }
+    /// <summary>Highest private RAM of the game since it started.</summary>
+    public double? Peak { get; set; }
+    /// <summary>The game's RAM since it started, one value every <see cref="Step"/> seconds (at most 360 values).</summary>
+    public double[] History { get; set; } = [];
+    public int Step { get; set; } = 10;
+}
+
+public sealed class RamProcess
+{
+    public string Name { get; set; } = "";
+    public double Gb { get; set; }
+    public int Count { get; set; }
+}
+
+public sealed class RamModule
+{
+    public string Slot { get; set; } = "";
+    public double Gb { get; set; }
+    public string? Type { get; set; }
+    public int? RatedSpeed { get; set; }
+    public int? ConfiguredSpeed { get; set; }
+    public string? Maker { get; set; }
+    public string? Part { get; set; }
+    /// <summary>The speed printed on the kit (from the part number), i.e. its EXPO/XMP profile.</summary>
+    public int? KitSpeed { get; set; }
+}
+
+/// <summary>The disk the game runs from (without a game, the one Windows is on).</summary>
+public sealed class DiskInfo
+{
+    public int Number { get; set; }
+    /// <summary>The model, as the disk reports it ("Force MP600").</summary>
+    public string? Name { get; set; }
+    /// <summary>"NVMe", "SSD" or "HDD".</summary>
+    public string? Kind { get; set; }
+    public string Letters { get; set; } = "";
+    /// <summary>The game is installed on it.</summary>
+    public bool ForGame { get; set; }
+    /// <summary>MB/s now.</summary>
+    public double? Read { get; set; }
+    public double? Write { get; set; }
+    /// <summary>Share of the last second it was working, %.</summary>
+    public double? Busy { get; set; }
+    /// <summary>How long a read or write took on average, ms.</summary>
+    public double? Latency { get; set; }
+    /// <summary>GB, of its volumes.</summary>
+    public double? Free { get; set; }
+    public double? Total { get; set; }
+    /// <summary>SMART: temperature and the one it warns at, °C; life left, %; data written, TB; hours on.</summary>
+    public double? Temp { get; set; }
+    public double? TempWarn { get; set; }
+    public double? Life { get; set; }
+    public double? Written { get; set; }
+    public double? Hours { get; set; }
+    /// <summary>What the game reads now, MB/s, and in all since it started, GB.</summary>
+    public double? GameRead { get; set; }
+    public double? GameReadTotal { get; set; }
+    /// <summary>One value per second, oldest first (2 min), MB/s.</summary>
+    public double?[] ReadHistory { get; set; } = [];
+    public double?[] WriteHistory { get; set; } = [];
+    public double?[]? GameHistory { get; set; }
+}
+
+public sealed class NetInfo
+{
+    public string Target { get; set; } = "internet"; // "game" | "internet"
+    public string TargetName { get; set; } = "1.1.1.1";
+    public string? Server { get; set; }
+    public bool ServerAnswersPing { get; set; } = true;
+    public double? Ping { get; set; }
+    public double? Jitter { get; set; }
+    public double? Loss { get; set; }
+    public double? GatewayPing { get; set; }
+    public double? InternetPing { get; set; }
+    public double? Down { get; set; }
+    public double? Up { get; set; }
+    public double?[] History { get; set; } = [];
+}
+
+public sealed class AgentInfo
+{
+    public double Ram { get; set; }
+    public double Cpu { get; set; }
+    public bool Elevated { get; set; }
+    public bool PawnIo { get; set; }
+    public string PresentMon { get; set; } = "starting";
+}
+
+public sealed class StutterEvent
+{
+    public long Id { get; set; }
+    public long At { get; set; }
+    public double Ms { get; set; }
+    public string Cause { get; set; } = "";
+    public string Detail { get; set; } = "";
+}
+
+public sealed class SessionSummary
+{
+    public long Id { get; set; }
+    public string Exe { get; set; } = "";
+    public string Name { get; set; } = "";
+    public long Start { get; set; }
+    public double Minutes { get; set; }
+    public double? Fps { get; set; }
+    public double? Low { get; set; }
+    public double? Low01 { get; set; }
+    public double? GpuMax { get; set; }
+    public double? CpuMax { get; set; }
+    public double? Ping { get; set; }
+    public int Stutters { get; set; }
+    public string? Server { get; set; }
+    public string? Driver { get; set; }
+    public double? GameRamMax { get; set; }
+    public double? RamMax { get; set; }
+}
+
+public sealed class SessionSeriesDto
+{
+    public int Step { get; set; }
+    public List<double> T { get; set; } = [];
+    public List<double?> Fps { get; set; } = [];
+    public List<double?> Gpu { get; set; } = [];
+    public List<double?> Cpu { get; set; } = [];
+    public List<double?> Ping { get; set; } = [];
+    public List<double?> GameRam { get; set; } = [];
+    public List<double?> Ram { get; set; } = [];
+    public List<double?> HardFaults { get; set; } = [];
+    /// <summary>Average load of CCD0 and CCD1, the share of the non-V-Cache CCD parked, and the share of seconds the
+    /// game was on CCD1 (0 = always on CCD0), per bucket. Empty for sessions recorded before they existed.</summary>
+    public List<double?> Ccd0 { get; set; } = [];
+    public List<double?> Ccd1 { get; set; } = [];
+    public List<double?> OtherParked { get; set; } = [];
+    public List<double?> GameCcd { get; set; } = [];
+    public List<SeriesEvent> Events { get; set; } = [];
+}
+
+public sealed class SeriesEvent
+{
+    public double T { get; set; }
+    public double Ms { get; set; }
+    public string Cause { get; set; } = "";
+    public string Detail { get; set; } = "";
+}

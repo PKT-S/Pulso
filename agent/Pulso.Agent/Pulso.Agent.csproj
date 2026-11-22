@@ -1,0 +1,77 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <RootNamespace>Pulso.Agent</RootNamespace>
+    <AssemblyName>Pulso.Agent</AssemblyName>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <!-- Background app: no console window. Logs go to %LOCALAPPDATA%Pulsoagent.log. -->
+    <OutputType>WinExe</OutputType>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <SelfContained>false</SelfContained>
+    <!-- Precompiled code: less memory spent on the JIT and a faster start. -->
+    <PublishReadyToRun>true</PublishReadyToRun>
+    <!-- Supply chain: exact pins + committed lock file; restore audits for known vulnerabilities. -->
+    <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
+    <NuGetAudit>true</NuGetAudit>
+    <NuGetAuditMode>all</NuGetAuditMode>
+    <!-- Small footprint: workstation, non-concurrent GC that gives memory back. -->
+    <ServerGarbageCollection>false</ServerGarbageCollection>
+    <ConcurrentGarbageCollection>false</ConcurrentGarbageCollection>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <RuntimeHostConfigurationOption Include="System.GC.ConserveMemory" Value="7" />
+    <!-- Hard ceiling for the managed heap (192 MB): the agent can never balloon while you play. -->
+    <RuntimeHostConfigurationOption Include="System.GC.HeapHardLimit" Value="201326592" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="LibreHardwareMonitorLib" Version="[0.9.6]" />
+    <PackageReference Include="Microsoft.Data.Sqlite" Version="[10.0.14]" />
+    <PackageReference Include="Microsoft.Diagnostics.Tracing.TraceEvent" Version="[4.0.0]" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- PresentMon 2.6.0 (Intel, MIT), downloaded by scripts/get-presentmon.ps1 with SHA-256 verification. -->
+    <None Include="..\tools\presentmon\PresentMon.exe" Link="tools\PresentMon.exe" CopyToOutputDirectory="PreserveNewest" Condition="Exists('..\tools\presentmon\PresentMon.exe')" />
+    <!-- The dashboard build, served by the agent itself. -->
+    <None Include="..\..\web\dist\**\*" LinkBase="wwwroot" CopyToOutputDirectory="PreserveNewest" Condition="Exists('..\..\web\dist\index.html')" />
+  </ItemGroup>
+
+  <!-- Pulso stays off the 3D V-Cache cores the games run on (shared with the widget). -->
+  <ItemGroup>
+    <Compile Include="..\Shared\OffVcache.cs" Link="Shared\OffVcache.cs" />
+  </ItemGroup>
+
+  <!-- Dependencies are shipped exactly as published, not recompiled. Microsoft's keep their signature; the others keep the
+       hash every LibreHardwareMonitor install has. Recompiled, each is a file nobody has seen and Smart App Control may
+       block it (it blocked System.Management.dll and RAMSPDToolkit-NDD.dll, loaded to read the motherboard). -->
+  <ItemGroup>
+    <PublishReadyToRunExclude Include="RAMSPDToolkit-NDD.dll" />
+    <PublishReadyToRunExclude Include="BlackSharp.Core.dll" />
+    <PublishReadyToRunExclude Include="DiskInfoToolkit.dll" />
+    <PublishReadyToRunExclude Include="HidSharp.dll" />
+  </ItemGroup>
+  <!-- Microsoft's own DLLs are shipped exactly as signed: ReadyToRun would recompile them and drop the signature, and
+       Smart App Control then judges an unknown file (it blocked System.Management.dll, which LibreHardwareMonitor loads
+       to read the motherboard's fan headers). -->
+  <ItemGroup>
+    <PublishReadyToRunExclude Include="System.Management.dll" />
+    <PublishReadyToRunExclude Include="System.CodeDom.dll" />
+    <PublishReadyToRunExclude Include="System.IO.Ports.dll" />
+  </ItemGroup>
+
+  <!-- Only Pulso's own code is compiled ahead of time. Every dependency ships exactly as its package publishes it: a
+       recompiled DLL is a file nobody else has, its bytes change whenever anything around it changes, and Smart App
+       Control judges each such file anew (it blocked Microsoft.Data.Sqlite.dll that way and the agent could not start). -->
+  <Target Name="ReadyToRunOwnCodeOnly" BeforeTargets="_PrepareForReadyToRunCompilation">
+    <ItemGroup>
+      <_PulsoDeps Include="@(ResolvedFileToPublish->WithMetadataValue('PostprocessAssembly', 'true'))" Condition="'%(Filename)' != 'Pulso.Agent'" />
+      <PublishReadyToRunExclude Include="@(_PulsoDeps->'%(Filename)%(Extension)')" />
+    </ItemGroup>
+  </Target>
+
+</Project>

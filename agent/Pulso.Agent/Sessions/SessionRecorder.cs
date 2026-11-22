@@ -1,0 +1,192 @@
+using System.IO.Compression;
+using Pulso.Agent.Storage;
+
+namespace Pulso.Agent.Sessions;
+
+/// <summary>
+/// Writes one play session: a row in `sessions`, one `samples` row per second, `events` for stutters and
+/// Brotli-compressed frametimes every 10 s. Session lows come from a frametime histogram, so memory stays
+/// constant however long you play.
+/// </summary>
+public sealed class SessionRecorder(Db db, ILogger<SessionRecorder> log)
+{
+    private const double BinMs = 0.05;
+    private const int Bins = 4000; // 0–200 ms; slower frames go to the overflow list
+
+    private readonly object _lock = new();
+    private long _id;
+    private long _startMs;
+    private readonly long[] _hist = new long[Bins];
+    private readonly List<double> _overflow = [];
+    private long _frames;
+    private double _ftSum;
+    private readonly List<ushort> _chunk = [];
+    private double _chunkT0;
+    private int _stutters;
+    private double? _gpuMax, _cpuMax, _gameRamMax, _ramMax;
+    private double _pingSum;
+    private int _pingN;
+    private string? _server, _driver;
+
+    public long SessionId { get { lock (_lock) return _id; } }
+    public long StartMs { get { lock (_lock) return _startMs; } }
+    public bool Active { get { lock (_lock) return _id != 0; } }
+
+    public void Start(string exe, string name, string? driver)
+    {
+        lock (_lock)
+        {
+            if (_id != 0) return;
+            _startMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            _id = db.Insert("INSERT INTO sessions(exe, game, start_ms, driver) VALUES ($e, $g, $s, $d)",
+                ("$e", exe), ("$g", name), ("$s", _startMs), ("$d", driver));
+            Array.Clear(_hist);
+            _overflow.Clear();
+            _frames = 0; _ftSum = 0; _stutters = 0; _chunk.Clear(); _chunkT0 = 0;
+            _gpuMax = _cpuMax = _gameRamMax = _ramMax = null; _pingSum = 0; _pingN = 0; _server = null; _driver = driver;
+        }
+        log.LogInformation("Session started: {Name} ({Exe})", name, exe);
+    }
+
+    public void Frame(double ms)
+    {
+        lock (_lock)
+        {
+            if (_id == 0) return;
+            _frames++;
+            _ftSum += ms;
+            var b = (int)(ms / BinMs);
+            if (b < Bins) _hist[b]++; else _overflow.Add(ms);
+            _chunk.Add((ushort)Math.Min(65535, Math.Round(ms * 100)));
+        }
+    }
+
+    public void Sample(double? fps, double? ft, double? low1, double? gpuTemp, double? cpuTemp, double? gpuLoad, double? gpuPower, double? ping, string? server,
+                       double? gameRam = null, double? gameHf = null, double? ramUsed = null,
+                       double[]? ccdLoad = null, double? otherParked = null, int? gameCcd = null)
+    {
+        lock (_lock)
+        {
+            if (_id == 0) return;
+            var t = (DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - _startMs) / 1000;
+            if (gpuTemp is { } g) _gpuMax = Math.Max(_gpuMax ?? g, g);
+            if (cpuTemp is { } c) _cpuMax = Math.Max(_cpuMax ?? c, c);
+            if (gameRam is { } gr) _gameRamMax = Math.Max(_gameRamMax ?? gr, gr);
+            if (ramUsed is { } ru) _ramMax = Math.Max(_ramMax ?? ru, ru);
+            if (server is not null && ping is { } p) { _pingSum += p; _pingN++; _server = server; }
+            db.Exec("""
+                INSERT OR REPLACE INTO samples(session_id, t, fps, ft, low1, gpu_temp, cpu_temp, gpu_load, gpu_power, ping, game_ram, game_hf, ram_used,
+                                               ccd0_load, ccd1_load, other_parked, game_ccd)
+                VALUES ($id, $t, $fps, $ft, $low, $gt, $ct, $gl, $gp, $ping, $gr, $hf, $ru, $c0, $c1, $op, $gc)
+                """,
+                ("$id", _id), ("$t", t), ("$fps", R(fps)), ("$ft", R(ft)), ("$low", R(low1)), ("$gt", R(gpuTemp)), ("$ct", R(cpuTemp)),
+                ("$gl", R(gpuLoad)), ("$gp", R(gpuPower)), ("$ping", server is null ? null : R(ping)),
+                ("$gr", R(gameRam)), ("$hf", R(gameHf)), ("$ru", R(ramUsed)),
+                ("$c0", R(ccdLoad is { Length: 2 } ? ccdLoad[0] : null)), ("$c1", R(ccdLoad is { Length: 2 } ? ccdLoad[1] : null)),
+                ("$op", R(otherParked)), ("$gc", gameCcd));
+            if (_chunk.Count > 0 && t - _chunkT0 >= 10) FlushChunk(t);
+        }
+    }
+
+    private static double? R(double? v) => v is null ? null : Math.Round(v.Value, 2);
+
+    private void FlushChunk(double t)
+    {
+        var bytes = new byte[_chunk.Count * 2];
+        Buffer.BlockCopy(_chunk.ToArray(), 0, bytes, 0, bytes.Length);
+        using var ms = new MemoryStream();
+        using (var br = new BrotliStream(ms, CompressionLevel.Optimal)) br.Write(bytes);
+        db.Exec("INSERT INTO frame_chunks VALUES ($id, $t0, $data)", ("$id", _id), ("$t0", _chunkT0), ("$data", ms.ToArray()));
+        _chunk.Clear();
+        _chunkT0 = t;
+    }
+
+    public void Stutter(double ms, string cause, string detail)
+    {
+        lock (_lock)
+        {
+            if (_id == 0) return;
+            _stutters++;
+            var t = (DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - _startMs) / 1000.0;
+            db.Exec("INSERT INTO events VALUES ($id, $t, $ms, $c, $d)", ("$id", _id), ("$t", t), ("$ms", Math.Round(ms, 1)), ("$c", cause), ("$d", detail));
+        }
+    }
+
+    public void End()
+    {
+        long id;
+        lock (_lock)
+        {
+            if (_id == 0) return;
+            id = _id;
+            var endMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            if (_chunk.Count > 0) FlushChunk((endMs - _startMs) / 1000.0);
+            var minutes = (endMs - _startMs) / 60000.0;
+            if (minutes < Options.MinMinutes || _frames < 100)
+            {
+                Delete(id);
+                log.LogInformation("Session {Id} discarded ({Minutes:0.0} min)", id, minutes);
+            }
+            else
+            {
+                db.Exec("""
+                    UPDATE sessions SET end_ms=$end, frames=$f, fps=$fps, low1=$l1, low01=$l01, gpu_max=$g, cpu_max=$c,
+                      ping_avg=$p, stutters=$s, server=$srv, game_ram_max=$grm, ram_max=$rm WHERE id=$id
+                    """,
+                    ("$end", endMs), ("$f", _frames), ("$fps", Math.Round(1000 / (_ftSum / _frames), 1)),
+                    ("$l1", Math.Round(Low(0.01), 1)), ("$l01", Math.Round(Low(0.001), 1)), ("$g", _gpuMax), ("$c", _cpuMax),
+                    ("$p", _pingN > 0 ? Math.Round(_pingSum / _pingN, 1) : null), ("$s", _stutters), ("$srv", _server),
+                    ("$grm", R(_gameRamMax)), ("$rm", R(_ramMax)), ("$id", id));
+                log.LogInformation("Session {Id} saved: {Minutes:0.0} min", id, minutes);
+            }
+            _id = 0;
+        }
+    }
+
+    /// <summary>FPS equivalent of the mean of the slowest <paramref name="share"/> of frames.</summary>
+    private double Low(double share)
+    {
+        var need = Math.Max(1, (long)(_frames * share));
+        double sum = 0;
+        long taken = 0;
+        foreach (var v in _overflow.OrderDescending())
+        {
+            if (taken == need) break;
+            sum += v; taken++;
+        }
+        for (var b = Bins - 1; b >= 0 && taken < need; b--)
+        {
+            if (_hist[b] == 0) continue;
+            var k = Math.Min(_hist[b], need - taken);
+            sum += k * (b + 0.5) * BinMs;
+            taken += k;
+        }
+        return 1000 / (sum / taken);
+    }
+
+    private void Delete(long id) => db.Batch(exec =>
+    {
+        foreach (var t in new[] { "samples", "events", "frame_chunks" }) exec($"DELETE FROM {t} WHERE session_id=$id", [("$id", id)]);
+        exec("DELETE FROM sessions WHERE id=$id", [("$id", id)]);
+    });
+
+    /// <summary>Sessions left open by a crash or power cut: close them from what was saved.</summary>
+    public void RecoverOpenSessions()
+    {
+        var open = db.Query("SELECT id, start_ms FROM sessions WHERE end_ms IS NULL", r => (r.GetInt64(0), r.GetInt64(1)));
+        foreach (var (id, start) in open)
+        {
+            var agg = db.Query("""
+                SELECT MAX(t), AVG(fps), MAX(gpu_temp), MAX(cpu_temp), AVG(ping), MAX(game_ram), MAX(ram_used),
+                       (SELECT COUNT(*) FROM events WHERE session_id=$id)
+                FROM samples WHERE session_id=$id
+                """, r => (T: r.IsDBNull(0) ? 0 : r.GetInt64(0), Fps: Db.D(r, 1), G: Db.D(r, 2), C: Db.D(r, 3), P: Db.D(r, 4), Gr: Db.D(r, 5), Ru: Db.D(r, 6), S: r.GetInt32(7)), ("$id", id))[0];
+            if (agg.T < Options.MinMinutes * 60) { Delete(id); continue; }
+            var lows = db.Query("SELECT low1 FROM samples WHERE session_id=$id AND low1 IS NOT NULL ORDER BY low1", r => r.GetDouble(0), ("$id", id));
+            double? low = lows.Count > 0 ? lows[(int)(lows.Count * 0.05)] : null; // approximate after a crash
+            db.Exec("UPDATE sessions SET end_ms=$e, fps=$f, low1=$l, gpu_max=$g, cpu_max=$c, ping_avg=$p, stutters=$s, game_ram_max=$grm, ram_max=$rm WHERE id=$id",
+                ("$e", start + agg.T * 1000), ("$f", agg.Fps), ("$l", low), ("$g", agg.G), ("$c", agg.C), ("$p", agg.P), ("$s", agg.S),
+                ("$grm", agg.Gr), ("$rm", agg.Ru), ("$id", id));
+        }
+    }
+}

@@ -1,0 +1,115 @@
+using Microsoft.Data.Sqlite;
+
+namespace Pulso.Agent.Storage;
+
+/// <summary>
+/// SQLite store in Security.DataFolder (%ProgramData%\Pulso as administrator, %LOCALAPPDATA%\Pulso otherwise). One connection, serialised by a lock (writes are tiny and ~1/s).
+/// ~1 sample row per second of play (≈ 15 MB per 100 h) plus compressed frametimes.
+/// </summary>
+public sealed class Db : IDisposable
+{
+    public static readonly string Folder = Security.DataFolder;
+    public static readonly string File = Path.Combine(Folder, "pulso.db");
+
+    private readonly SqliteConnection _c;
+    private readonly object _lock = new();
+
+    public Db()
+    {
+        Security.EnsureDataFolder();
+        _c = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = File, Pooling = false }.ToString());
+        _c.Open();
+        Exec("""
+            PRAGMA journal_mode = WAL;
+            PRAGMA synchronous = NORMAL;
+            CREATE TABLE IF NOT EXISTS sessions(
+              id INTEGER PRIMARY KEY, exe TEXT NOT NULL, game TEXT NOT NULL, start_ms INTEGER NOT NULL, end_ms INTEGER,
+              frames INTEGER, fps REAL, low1 REAL, low01 REAL, gpu_max REAL, cpu_max REAL, ping_avg REAL,
+              stutters INTEGER NOT NULL DEFAULT 0, server TEXT, driver TEXT);
+            CREATE TABLE IF NOT EXISTS samples(
+              session_id INTEGER NOT NULL, t INTEGER NOT NULL, fps REAL, ft REAL, low1 REAL, gpu_temp REAL, cpu_temp REAL,
+              gpu_load REAL, gpu_power REAL, ping REAL, PRIMARY KEY(session_id, t)) WITHOUT ROWID;
+            CREATE TABLE IF NOT EXISTS events(session_id INTEGER NOT NULL, t REAL NOT NULL, ms REAL NOT NULL, cause TEXT NOT NULL, detail TEXT);
+            CREATE INDEX IF NOT EXISTS events_session ON events(session_id);
+            CREATE TABLE IF NOT EXISTS frame_chunks(session_id INTEGER NOT NULL, t0 REAL NOT NULL, data BLOB NOT NULL);
+            CREATE INDEX IF NOT EXISTS chunks_session ON frame_chunks(session_id);
+            """);
+        // Added later (memory while playing). Old databases get the columns, empty for past sessions.
+        AddColumn("samples", "game_ram", "REAL");
+        AddColumn("samples", "game_hf", "REAL");
+        AddColumn("samples", "ram_used", "REAL");
+        AddColumn("samples", "ccd0_load", "REAL");
+        AddColumn("samples", "ccd1_load", "REAL");
+        AddColumn("samples", "other_parked", "REAL");
+        AddColumn("samples", "game_ccd", "INTEGER");
+        AddColumn("sessions", "game_ram_max", "REAL");
+        AddColumn("sessions", "ram_max", "REAL");
+    }
+
+    private void AddColumn(string table, string column, string type)
+    {
+        var cols = Query($"PRAGMA table_info({table})", r => r.GetString(1));
+        if (!cols.Contains(column, StringComparer.OrdinalIgnoreCase)) Exec($"ALTER TABLE {table} ADD COLUMN {column} {type}");
+    }
+
+    public void Exec(string sql, params (string, object?)[] p)
+    {
+        lock (_lock)
+        {
+            using var cmd = Cmd(sql, p);
+            cmd.ExecuteNonQuery();
+        }
+    }
+
+    public long Insert(string sql, params (string, object?)[] p)
+    {
+        lock (_lock)
+        {
+            using var cmd = Cmd(sql + "; SELECT last_insert_rowid();", p);
+            return (long)cmd.ExecuteScalar()!;
+        }
+    }
+
+    public List<T> Query<T>(string sql, Func<SqliteDataReader, T> map, params (string, object?)[] p)
+    {
+        lock (_lock)
+        {
+            using var cmd = Cmd(sql, p);
+            using var r = cmd.ExecuteReader();
+            var list = new List<T>();
+            while (r.Read()) list.Add(map(r));
+            return list;
+        }
+    }
+
+    /// <summary>Runs several writes as one transaction.</summary>
+    public void Batch(Action<Func<string, (string, object?)[], int>> body)
+    {
+        lock (_lock)
+        {
+            using var tx = _c.BeginTransaction();
+            body((sql, p) =>
+            {
+                using var cmd = Cmd(sql, p);
+                cmd.Transaction = tx;
+                return cmd.ExecuteNonQuery();
+            });
+            tx.Commit();
+        }
+    }
+
+    private SqliteCommand Cmd(string sql, (string, object?)[] p)
+    {
+        var cmd = _c.CreateCommand();
+        cmd.CommandText = sql;
+        foreach (var (k, v) in p) cmd.Parameters.AddWithValue(k, v ?? DBNull.Value);
+        return cmd;
+    }
+
+    public static double? D(SqliteDataReader r, int i) => r.IsDBNull(i) ? null : r.GetDouble(i);
+
+    public void Dispose()
+    {
+        lock (_lock) _c.Dispose();
+    }
+}

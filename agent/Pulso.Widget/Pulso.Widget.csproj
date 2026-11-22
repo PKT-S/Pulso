@@ -1,0 +1,51 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- The always-on-top widget: a borderless, translucent native window (WPF) fed by the agent's live feed.
+       No packages beyond .NET itself. Runs as the normal user (never elevated). -->
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <RootNamespace>Pulso.Widget</RootNamespace>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <AssemblyName>Pulso.Widget</AssemblyName>
+    <!-- the name Windows shows (taskbar, Alt+Tab, Task Manager) -->
+    <AssemblyTitle>Pulso</AssemblyTitle>
+    <Product>Pulso</Product>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <SelfContained>false</SelfContained>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <PublishReadyToRun>true</PublishReadyToRun>
+    <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
+    <NuGetAudit>true</NuGetAudit>
+    <NuGetAuditMode>all</NuGetAuditMode>
+    <ServerGarbageCollection>false</ServerGarbageCollection>
+    <ConcurrentGarbageCollection>false</ConcurrentGarbageCollection>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <RuntimeHostConfigurationOption Include="System.GC.ConserveMemory" Value="7" />
+  </ItemGroup>
+
+  <!-- The dashboard's fonts (Public Sans, JetBrains Mono; SIL OFL 1.1), converted from web/node_modules/@fontsource
+       (latin subset), shipped next to the exe and loaded from there, so the widget looks like the dashboard without
+       installing anything. Kept out of the DLL: Smart App Control blocks the DLL when they are embedded. -->
+  <ItemGroup>
+    <None Include="Fonts\*.ttf" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="Fonts\OFL-*.txt" CopyToOutputDirectory="PreserveNewest" Link="licenses\%(Filename)%(Extension)" />
+  </ItemGroup>
+
+  <!-- The app's icon (the dashboard's, web/public/icon.svg), for the Start menu shortcut and the taskbar. Next to the
+       exe, not inside it, for the same reason as the fonts. -->
+  <ItemGroup>
+    <None Include="Pulso.ico" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <!-- Pulso stays off the 3D V-Cache cores the games run on (shared with the widget). -->
+  <ItemGroup>
+    <Compile Include="..\Shared\OffVcache.cs" Link="Shared\OffVcache.cs" />
+  </ItemGroup>
+
+</Project>
