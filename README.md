@@ -11,6 +11,28 @@ web/                Dashboard: React 19 + Vite + Tailwind + Motion + uPlot + ECh
 scripts/            build, arranque y autoarranque
 ```
 
+## Requisitos
+
+- **Windows 10 u 11 de 64 bits.**
+- Para compilarlo: **SDK de .NET 10** y **Node.js 22 o superior** (con npm).
+- Para usarlo: los runtimes **.NET Desktop Runtime 10** y **ASP.NET Core Runtime 10** (vienen con el SDK; en un
+  PC sin el SDK, Windows ofrece descargarlos la primera vez que se abre).
+- Opcional, **[PawnIO](https://pawnio.eu)**: el driver con el que el agente lee la temperatura y el consumo de la CPU
+  y los ventiladores y la bomba de la placa base. Sin él esos datos salen como "—"; todo lo demás funciona.
+
+Funciona mejor con:
+
+- **GPU NVIDIA**: el límite de consumo, qué frena la GPU, su reloj máximo y la versión del driver salen de NVML
+  (viene con el driver de NVIDIA). Con AMD o Intel se ven la temperatura, la carga, el reloj y la VRAM, pero no eso.
+- **Ryzen X3D de dos CCD** (7900X3D, 7950X3D, 9900X3D, 9950X3D): el análisis de qué CCD usa el juego y si está en el
+  de V-Cache. En otras CPU esa parte no aparece.
+- Los nombres de los ventiladores dependen de la placa: Pulso elige solo cuál es el de la CPU, y en el menú del
+  widget (clic derecho › *Ventiladores de la CPU*) se puede escoger otro.
+
+**Smart App Control**: Pulso no va firmado, así que si Smart App Control está activado (Seguridad de Windows ›
+Control de aplicaciones y navegador) puede bloquear lo que compiles. Suele estar desactivado salvo en instalaciones
+nuevas de Windows 11.
+
 ## Usarlo
 
 Doble clic (o desde la terminal) en `scripts\`:
@@ -22,6 +44,9 @@ start-pulso.cmd   arranca el agente como administrador y abre http://127.0.0.1:7
 autostart.cmd     arrancarlo al entrar en Windows (tarea programada)
 uninstall.cmd     quita la tarea, el agente y Program Files\Pulso (tus sesiones se quedan)
 ```
+
+Después de instalarlo, **Pulso aparece en el menú Inicio**: abre el widget y, si el agente no está en marcha, lo
+arranca (Windows pide permiso de administrador).
 
 En Edge o Chrome: menú › Aplicaciones › *Instalar Pulso* para abrirlo en su propia ventana.
 
@@ -68,3 +93,16 @@ Diagnóstico (solo con `--debug`): `/api/debug/presenters` (qué procesos presen
 
 Dependencias fijadas a versiones exactas con al menos 14 días (`web/.npmrc`, `packages.lock.json`);
 PresentMon 2.6.0 se descarga con verificación SHA-256 (`scripts/get-presentmon.ps1`).
+
+## Licencia
+
+Pulso se distribuye bajo la **GNU General Public License v3.0** (ver [`LICENSE`](LICENSE)): puedes usarlo, estudiarlo,
+cambiarlo y compartirlo; si distribuyes una versión modificada, tiene que ser también GPL-3.0 y con su código.
+
+Incluye o descarga software de terceros con sus propias licencias:
+
+- [LibreHardwareMonitor](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor) — MPL 2.0
+- [PresentMon](https://github.com/GameTechDev/PresentMon) (Intel) — MIT; se descarga al compilar, no está en el repositorio
+- Fuentes [JetBrains Mono](https://github.com/JetBrains/JetBrainsMono) y [Public Sans](https://github.com/uswds/public-sans)
+  — SIL Open Font License 1.1 (`agent/Pulso.Widget/Fonts/`)
+- Los paquetes de NuGet y npm listados en `packages.lock.json` y `web/package-lock.json`, cada uno con la suya.

@@ -132,13 +132,24 @@ function RailButton({ label, icon, active, onClick }: { label: string; icon: Rea
   );
 }
 
+/** This PC as the agent reads it ("Tu PC · RTX 4080 SUPER · Ryzen 9 7950X3D · 32 GB"): its own component, so the
+ *  live feed re-renders only this line. */
+function PcLabel() {
+  const s = useLive();
+  const gpu = s.gpu.name?.replace(/^NVIDIA GeForce /, '').replace(/^AMD Radeon /, 'Radeon ');
+  const cpu = s.cpu.name?.replace(/^AMD /, '').replace(/^Intel\(R\) Core\(TM\) /, 'Core ').replace(/\s+\d+-Core Processor$/, '');
+  const ram = s.ram.total != null ? `${Math.round(s.ram.total)} GB` : null;
+  const parts = [gpu, cpu, ram].filter(Boolean);
+  return <span className="label truncate" style={{ fontSize: 13 }}>{['Tu PC', ...parts].join(' · ')}</span>;
+}
+
 function TopBar({ calm, setCalm, widget }: { calm: boolean; setCalm: (v: boolean) => void; widget: ReturnType<typeof useWidget> }) {
   return (
     <header className="flex items-center justify-between gap-4 flex-wrap" style={{ minHeight: 34, marginBottom: 14 }}>
       <div className="flex items-center gap-3 min-w-0">
         <span style={{ fontWeight: 800, fontSize: 15, letterSpacing: '-0.01em' }}>Pulso</span>
         <LiveDot />
-        <span className="label truncate" style={{ fontSize: 13 }}>Tu PC · RTX 4080 SUPER · Ryzen 9 7950X3D · 32 GB</span>
+        <PcLabel />
       </div>
       <div className="flex items-center gap-5 flex-wrap">
         <Footprint />
