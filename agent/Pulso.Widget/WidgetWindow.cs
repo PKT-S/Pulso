@@ -296,7 +296,9 @@ public sealed partial class WidgetWindow : Window
         };
         if (fs >= 0.6)
         {
-            fs = Math.Min(fs, 1.6);
+            // Never larger than its own size: on a big window the text stays as Windows sizes it and the page gets the
+            // room instead (wider charts, bigger gauges, the extras of the 1600 px desktop).
+            fs = Math.Min(fs, 1.0);
             var wasFull = _mode == Mode.Full;
             if (!wasFull)
             {

@@ -209,12 +209,15 @@ public sealed class FullView : Grid
     private static UniformGrid Gauges(params Gauge[] gs)
     {
         var u = new UniformGrid { Rows = 1, Columns = gs.Length };
-        foreach (var g in gs) { g.MaxWidth = g.MaxHeight = 132; g.Margin = new Thickness(2, 0, 2, 0); u.Children.Add(g); }
-        // four gauges go 2 × 2 when a row of them would make each smaller than 112 px (the card has the height)
+        // they grow with the card (their text does not), up to 176 px
+        foreach (var g in gs) { g.MaxWidth = g.MaxHeight = 176; g.Margin = new Thickness(2, 0, 2, 0); u.Children.Add(g); }
+        // four gauges go 2 × 2 when a row of them would make each smaller than 112 px (the card has the height), or when
+        // two rows make them bigger (a tall card)
         if (gs.Length == 4)
             u.SizeChanged += (_, e) =>
             {
-                var two = e.NewSize.Width / 4 < 112;
+                double w = e.NewSize.Width, h = e.NewSize.Height;
+                var two = w / 4 < 112 || Math.Min(w / 2, h / 2 - 4) > Math.Min(w / 4, h);
                 if (two == (u.Columns == 2)) return;
                 u.Columns = two ? 2 : 4; u.Rows = two ? 2 : 1;
                 // in two rows, room under the top ones for their warning word, clear of the ring below

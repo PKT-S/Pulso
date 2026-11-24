@@ -20,6 +20,10 @@
     <!-- Small footprint: workstation, non-concurrent GC that gives memory back. -->
     <ServerGarbageCollection>false</ServerGarbageCollection>
     <ConcurrentGarbageCollection>false</ConcurrentGarbageCollection>
+    <!-- Smart App Control judges the exe by its bytes: no commit hash in its version (it would change with every
+         commit), and a FileVersion it has accepted (change it, like BuildSalt, only if a build is blocked) -->
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
+    <FileVersion>1.0.0.3</FileVersion>
   </PropertyGroup>
 
   <ItemGroup>
