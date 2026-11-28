@@ -315,6 +315,7 @@ public sealed partial class WidgetWindow
         }
         if (msg == 0x312 && (int)wParam == HotkeyId) { OnMarkKey(); handled = true; return 0; } // WM_HOTKEY
         if (AppBarMessage(msg, wParam)) { handled = true; return 0; }
+        if (msg == 0x3 && TraceFile is not null) { var m = Now(); Tr($"moved to {m.L},{m.T},{m.R},{m.B}"); } // WM_MOVE
         if (msg == WM_GETMINMAXINFO)
         {
             var wa = BaseWork(MonitorFromWindow(hwnd, 2));

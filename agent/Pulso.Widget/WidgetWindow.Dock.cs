@@ -17,7 +17,7 @@ public sealed partial class WidgetWindow
     private bool _appBar, _docking;
     private nint _barHwnd; // kept for the exit handler, which runs off the window's thread
     private Rc _dockRc;
-    private long _dockedAt;
+    private Rc _want; // the strip picked, in pixels
 
     /// <summary>The edge a part of the screen lies along its whole length (0 left, 1 top, 2 right, 3 bottom), or null:
     /// quarters, the middle third, the whole screen and the corners float.</summary>
@@ -37,21 +37,32 @@ public sealed partial class WidgetWindow
     private void DockTo(int edge, Rc r)
     {
         _set.Dock = edge;
+        _want = r;
         if (!_set.MakeRoom || Hwnd == 0 || Program.Demo) return;
         _barHwnd = Hwnd;
-        var abd = Bar();
         if (!_appBar)
         {
+            var abd = Bar();
             abd.Callback = AppBarMsg;
             if (SHAppBarMessage(ABM_NEW, ref abd) == 0) { Tr("appbar: refused"); return; }
             _appBar = true;
+            _dockRc = default;
             AppDomain.CurrentDomain.ProcessExit -= OnExitUndock;
             AppDomain.CurrentDomain.ProcessExit += OnExitUndock;
         }
+        Hold();
+    }
+
+    /// <summary>Asks Windows for the strip that was picked (<see cref="_want"/>, on the edge in the settings) and keeps the
+    /// one it allows. Always from the picked strip, never from where the window happens to be: asking again changes
+    /// nothing unless another bar or the taskbar really moved.</summary>
+    private void Hold()
+    {
+        if (!_appBar || _set.Dock is not { } edge) return;
+        var r = _want;
         int thick = edge is 1 or 3 ? r.B - r.T : r.R - r.L;
-        abd = Bar(); abd.Edge = (uint)edge; abd.Rc = r;
+        var abd = Bar(); abd.Edge = (uint)edge; abd.Rc = r;
         SHAppBarMessage(ABM_QUERYPOS, ref abd);
-        Tr($"appbar ask edge={edge} {r.L},{r.T},{r.R},{r.B} -> query {abd.Rc.L},{abd.Rc.T},{abd.Rc.R},{abd.Rc.B}");
         switch (edge) // Windows moved the inner edge to keep clear of other bars: our thickness from there
         {
             case 0: abd.Rc.R = abd.Rc.L + thick; break;
@@ -59,13 +70,19 @@ public sealed partial class WidgetWindow
             case 2: abd.Rc.L = abd.Rc.R - thick; break;
             default: abd.Rc.T = abd.Rc.B - thick; break;
         }
-        SHAppBarMessage(ABM_SETPOS, ref abd);
-        _dockRc = abd.Rc;
-        _dockedAt = Environment.TickCount64;
-        Tr($"appbar edge={edge} {abd.Rc.L},{abd.Rc.T},{abd.Rc.R},{abd.Rc.B}");
-        _docking = true;
-        try { SetWindowPos(Hwnd, 0, _dockRc.L, _dockRc.T, _dockRc.R - _dockRc.L, _dockRc.B - _dockRc.T, SWP_NOZORDER | SWP_NOACTIVATE); }
-        finally { _docking = false; }
+        Tr($"appbar edge={edge} want {r.L},{r.T},{r.R},{r.B} -> {abd.Rc.L},{abd.Rc.T},{abd.Rc.R},{abd.Rc.B}");
+        if (!Same(abd.Rc, _dockRc) || _dockRc.R == _dockRc.L)
+        {
+            SHAppBarMessage(ABM_SETPOS, ref abd);
+            _dockRc = abd.Rc;
+        }
+        if (!Same(Now(), _dockRc))
+        {
+            _docking = true;
+            try { SetWindowPos(Hwnd, 0, _dockRc.L, _dockRc.T, _dockRc.R - _dockRc.L, _dockRc.B - _dockRc.T, SWP_NOZORDER | SWP_NOACTIVATE); }
+            finally { _docking = false; }
+            (_current as SettingsView)?.Placed();
+        }
     }
 
     /// <summary>Gives the space back; <paramref name="forget"/> also drops the edge (moved by hand, or another part).</summary>
@@ -96,7 +113,7 @@ public sealed partial class WidgetWindow
     {
         _set.MakeRoom = on;
         if (!on) Undock(false);
-        else if (_set.Dock is { } edge) { GetWindowRect(Hwnd, out var r); DockTo(edge, r); }
+        else if (_set.Dock is { } edge) DockTo(edge, _want.R > _want.L ? _want : Now());
         Save();
     }
 
@@ -105,15 +122,14 @@ public sealed partial class WidgetWindow
     {
         if (msg == AppBarMsg)
         {
-            // (not the echo of our own move: that could go back and forth)
-            if ((int)wParam == ABN_POSCHANGED && _appBar && !_docking && _set.Dock is { } e && Environment.TickCount64 - _dockedAt > 500)
-                Dispatcher.InvokeAsync(() => { if (_appBar) DockTo(e, _dockRc); });
+            Tr($"appbar note {(int)wParam}");
+            if ((int)wParam == ABN_POSCHANGED && _appBar && !_docking) Dispatcher.InvokeAsync(Hold);
             return true;
         }
         if (TaskbarCreated != 0 && msg == (int)TaskbarCreated && _set.Dock is { } edge)
         {
             _appBar = false;
-            Dispatcher.InvokeAsync(() => DockTo(edge, _dockRc.R > _dockRc.L ? _dockRc : Now()));
+            Dispatcher.InvokeAsync(() => { if (_set.Dock == edge) DockTo(edge, _want.R > _want.L ? _want : Now()); });
             return true;
         }
         if (msg == 0x2) Undock(false); // WM_DESTROY
@@ -152,10 +168,12 @@ public sealed partial class WidgetWindow
                 var sc = screens[int.Parse(n) - 1];
                 Place(sc, Zones(sc).First(z => z.Name == name));
             }
-            await Task.Delay(3000);
+            await Task.Delay(StepMs);
             TraceAreas(step);
         }
     }
+
+    private static readonly int StepMs = int.TryParse(Environment.GetEnvironmentVariable("PULSO_WIDGET_TEST_STEP_MS"), out var ms) ? ms : 3000;
 
     private void TraceAreas(string after)
     {
