@@ -57,6 +57,13 @@ public sealed class Db : IDisposable
             CREATE TABLE IF NOT EXISTS procs(session_id INTEGER NOT NULL, name TEXT NOT NULL, normal REAL, at_stutters REAL, flagged INTEGER, stutters INTEGER);
             CREATE INDEX IF NOT EXISTS procs_session ON procs(session_id);
             """);
+        // Until 2026-11-28 a stutter was put on a driver from the busiest CPU's whole DPC time, which on CPU 0 is never
+        // small: every such "Driver" was a false positive (no driver held a CPU more than 1.5 ms). Relabelled once.
+        Exec("""
+            UPDATE events SET cause = 'Pico de CPU',
+              detail = 'el juego tardó ' || replace(printf('%.1f', COALESCE(cpu_busy, ms)), '.', ',') || ' ms en preparar el frame (antes se atribuyó por error a un driver)'
+            WHERE cause = 'Driver' AND session_id IN (SELECT id FROM sessions WHERE start_ms < 1795872000000)
+            """);
     }
 
     private void AddColumn(string table, string column, string type)
