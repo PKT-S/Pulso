@@ -23,7 +23,7 @@ public sealed class Alerts
 
     /// <summary>Your limits (menu › Avisos en partida): temperatures in °C (0 = never) and the kinds you switched off.</summary>
     public int GpuTemp { get; set; } = 85;
-    public int CpuTemp { get; set; } = 88;
+    public int CpuTemp { get; set; } = 90;
     public HashSet<string> Off { get; set; } = [];
 
     public Alert? Check(Snapshot s)

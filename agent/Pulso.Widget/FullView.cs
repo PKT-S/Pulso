@@ -650,7 +650,8 @@ public sealed class FullView : Grid
         var used = ram.N("used");
         var mods = ram.A("modules").ToList();
         var kit = Kit(mods);
-        _ram.Note = kit.Line ?? (total is { } t0 ? $"{Palette.Num(t0, 0)} GB" : "");
+        var size = kit.Line ?? (total is { } t0 ? $"{Palette.Num(t0, 0)} GB" : "");
+        _ram.Note = RamModel(kit.Maker, kit.Part) is { } model ? $"{model} · {size}" : size;
 
         // in use, and where it went in the last two minutes
         _ramGauge.Max = total ?? 32;
@@ -777,6 +778,50 @@ public sealed class FullView : Grid
     private static string Size(double gb) => gb >= 1000 ? $"{Palette.Num(gb / 1000, gb >= 10_000 ? 0 : 1)} TB" : $"{Palette.Num(gb, 0)} GB";
 
     private record KitInfo(string? Line, bool Slow, bool Ok, double? Speed, double? KitSpeed, string? Part, string? Maker);
+
+    /// <summary>The kit's name as sold, from its maker and part number (CMH32GX5M2B6000Z30 → «Corsair Vengeance RGB»);
+    /// the part number itself when the line is not known.</summary>
+    internal static string? RamModel(string? maker, string? part)
+    {
+        if (part is null) return maker;
+        var p = part.ToUpperInvariant();
+        string? line = maker switch
+        {
+            "Corsair" => p switch
+            {
+                _ when p.StartsWith("CMH") => "Vengeance RGB",
+                _ when p.StartsWith("CMK") => p.Contains("X5") ? "Vengeance" : "Vengeance LPX",
+                _ when p.StartsWith("CMW") => "Vengeance RGB Pro",
+                _ when p.StartsWith("CMN") || p.StartsWith("CMG") => "Vengeance RGB RT",
+                _ when p.StartsWith("CMT") => "Dominator Platinum RGB",
+                _ when p.StartsWith("CMP") => "Dominator Titanium",
+                _ when p.StartsWith("CMSX") => "Vengeance SODIMM",
+                _ => null,
+            },
+            "G.Skill" => p switch
+            {
+                _ when p.Contains("TZ5NR") => "Trident Z5 Neo RGB",
+                _ when p.Contains("TZ5N") => "Trident Z5 Neo",
+                _ when p.Contains("TZ5R") || p.Contains("TZ5RK") || p.Contains("TZ5RS") => "Trident Z5 RGB",
+                _ when p.Contains("TZ5CK") => "Trident Z5 CK",
+                _ when p.Contains("TZ5") => "Trident Z5",
+                _ when p.Contains("FX5") => "Flare X5",
+                _ when p.Contains("RS5") => "Ripjaws S5",
+                _ when p.Contains("RM5") => "Ripjaws M5",
+                _ => null,
+            },
+            "Kingston" => p switch
+            {
+                _ when p.StartsWith("KF") && System.Text.RegularExpressions.Regex.IsMatch(p, @"C\d+R") => "Fury Renegade",
+                _ when p.StartsWith("KF") => "Fury Beast",
+                _ when p.StartsWith("KVR") => "ValueRAM",
+                _ => null,
+            },
+            "Crucial" => p.StartsWith("CP") ? "Pro" : p.StartsWith("BL") ? "Ballistix" : null,
+            _ => null,
+        };
+        return maker is null ? part : line is null ? $"{maker} {part}" : $"{maker} {line}";
+    }
 
     private static KitInfo Kit(List<JsonElement> mods)
     {

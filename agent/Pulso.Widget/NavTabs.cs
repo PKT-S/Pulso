@@ -7,8 +7,8 @@ using System.Windows.Shapes;
 namespace Pulso.Widget;
 
 /// <summary>
-/// «En vivo» and «Análisis» as the dashboard's rail buttons (styles.css .rail-btn / .rail-pill / .rail-mark), side by
-/// side where the switch has always been: 44 px icon buttons (the pulse trace and the bars); the current one on a lit
+/// «En vivo», «Análisis» and «Ajustes» as the dashboard's rail buttons (styles.css .rail-btn / .rail-pill / .rail-mark), side by
+/// side where the switch has always been: 44 px icon buttons (the pulse trace, the bars, the gear); the current one on a lit
 /// blue-to-violet tile with a glowing accent bar above it, both gliding to the other on a spring (stiffness 420,
 /// damping 32), as the dashboard's layoutId.
 /// </summary>
@@ -18,6 +18,9 @@ public sealed class NavTabs : Border
 
     private static readonly Geometry LiveIcon = Geometry.Parse("M3 12h4l2.5-6 4 12 2.5-6H21");
     private static readonly Geometry AnalysisIcon = Geometry.Parse("M4 20V10M10 20V4M16 20v-7M21 20H3");
+    internal static readonly Geometry SettingsIcon = Geometry.Parse(
+        "M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z" +
+        "M12 9a3 3 0 1 0 0 6a3 3 0 1 0 0-6z");
 
     private readonly List<Path> _icons = [];
     private readonly Border _pill = new(), _bar = new();
@@ -25,15 +28,15 @@ public sealed class NavTabs : Border
     private readonly Spring _x;
     private int _active = -1;
 
-    /// <summary>A button was chosen: false «En vivo», true «Análisis».</summary>
-    public event Action<bool>? Changed;
+    /// <summary>A button was chosen: 0 «En vivo», 1 «Análisis», 2 «Ajustes».</summary>
+    public event Action<int>? Changed;
 
     public NavTabs()
     {
         HorizontalAlignment = HorizontalAlignment.Right; VerticalAlignment = VerticalAlignment.Center;
         // 44 px tall in a 32 px title row: it overhangs it instead of making it taller
         Margin = new Thickness(0, -6, 0, -6);
-        var canvas = new Canvas { Width = 2 * Btn + Gap, Height = Btn };
+        var canvas = new Canvas { Width = 3 * Btn + 2 * Gap, Height = Btn };
 
         // .rail-pill: radius 10, a blue-to-violet tile with a 1 px inset edge and a soft glow under it
         _pill.Width = Btn; _pill.Height = Btn; _pill.CornerRadius = new CornerRadius(10);
@@ -51,7 +54,7 @@ public sealed class NavTabs : Border
         Canvas.SetTop(_bar, -BarGap - 3);
         canvas.Children.Add(_bar);
 
-        foreach (var (geo, label, i) in new[] { (LiveIcon, "En vivo", 0), (AnalysisIcon, "Análisis", 1) })
+        foreach (var (geo, label, i) in new[] { (LiveIcon, "En vivo", 0), (AnalysisIcon, "Análisis", 1), (SettingsIcon, "Ajustes", 2) })
         {
             var icon = new Path
             {
@@ -74,26 +77,25 @@ public sealed class NavTabs : Border
             hit.MouseLeave += (_, _) => { zoom.To(1); if (idx != _active) icon.Stroke = Palette.Brush(Palette.Muted); };
             hit.PreviewMouseLeftButtonDown += (_, _) => zoom.To(0.92);
             hit.PreviewMouseLeftButtonUp += (_, _) => zoom.To(hit.IsMouseOver ? 1.12 : 1);
-            Press.Click(hit, () => { if (idx != _active) { Pick(idx == 1, false); Changed?.Invoke(idx == 1); } });
+            Press.Click(hit, () => { if (idx != _active) { Pick(idx, false); Changed?.Invoke(idx); } });
             canvas.Children.Add(hit);
             _icons.Add(icon);
         }
 
         _x = new Spring(420, 32, 0.05, v => { _pillX.X = v; _barX.X = v + 10; });
         Child = canvas;
-        Pick(false, false, animate: false);
+        Pick(0, false, animate: false);
     }
 
     private static double X(int i) => i * (Btn + Gap);
 
     /// <summary>Shows a section as the current one; <paramref name="raise"/> also tells <see cref="Changed"/>.</summary>
-    public void Pick(bool analysis, bool raise, bool animate = true)
+    public void Pick(int i, bool raise, bool animate = true)
     {
-        var i = analysis ? 1 : 0;
         if (i == _active) return;
         _active = i;
         for (var k = 0; k < _icons.Count; k++) _icons[k].Stroke = Palette.Brush(k == i ? Palette.Text : Palette.Muted);
         if (animate) _x.To(X(i)); else _x.Jump(X(i));
-        if (raise) Changed?.Invoke(analysis);
+        if (raise) Changed?.Invoke(i);
     }
 }

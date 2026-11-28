@@ -51,7 +51,7 @@ public static class Program
 
 /// <summary>Position, size and options, kept per user in %LOCALAPPDATA%\Pulso\widget.json.</summary>
 /// <summary>Changed only to get a build Smart App Control lets load (it judges each new DLL on its own).</summary>
-internal static class Build { public static readonly int BuildSalt = 13; }
+internal static class Build { public static readonly int BuildSalt = 24; }
 
 public sealed class Settings
 {
@@ -66,8 +66,23 @@ public sealed class Settings
     public bool Alerts { get; set; } = true;
     /// <summary>In-game alerts: GPU and CPU temperature limits (°C; 0 = never), and the kinds switched off.</summary>
     public int AlertGpuTemp { get; set; } = 85;
-    public int AlertCpuTemp { get; set; } = 88;
+    /// <summary>The limits offered at a click (any other is «Manual»).</summary>
+    public static readonly int[] GpuPresets = [80, 85, 90], CpuPresets = [85, 90, 95];
+    public int AlertCpuTemp { get; set; } = 90;
     public List<string> AlertsOff { get; set; } = [];
+    /// <summary>How long an alert stays on screen (s).</summary>
+    public double AlertSeconds { get; set; } = 6;
+    /// <summary>The line after a recorded game, and the Monday summary of the week.</summary>
+    public bool SessionSummary { get; set; } = true;
+    public bool WeeklySummary { get; set; } = true;
+    /// <summary>While a game has the screen, clicks go through the widget to the game.</summary>
+    public bool ClickThrough { get; set; }
+    /// <summary>Placed on a half or an edge third: maximised windows keep to the rest of the screen (an app bar).</summary>
+    public bool MakeRoom { get; set; } = true;
+    /// <summary>The screen edge it was placed on (0 left, 1 top, 2 right, 3 bottom), or null when it floats.</summary>
+    public int? Dock { get; set; }
+    /// <summary>Settings format: 2 moved the CPU's 88 °C limit (no longer offered) to 90.</summary>
+    public int Version { get; set; }
     /// <summary>The first-run page has been shown once (it then only opens from the menu).</summary>
     public bool WelcomeSeen { get; set; }
     /// <summary>The Monday of the last week summarised ("yyyy-MM-dd").</summary>
@@ -87,10 +102,14 @@ public sealed class Settings
         {
             var fi = new FileInfo(File);
             if (fi.Exists && fi.Length < 4096 && !fi.Attributes.HasFlag(FileAttributes.ReparsePoint))
-                return JsonSerializer.Deserialize<Settings>(System.IO.File.ReadAllText(File), Json) ?? new();
+            {
+                var set = JsonSerializer.Deserialize<Settings>(System.IO.File.ReadAllText(File), Json) ?? new();
+                if (set.Version < 2) { if (set.AlertCpuTemp == 88) set.AlertCpuTemp = 90; set.Version = 2; }
+                return set;
+            }
         }
         catch { /* corrupt: defaults */ }
-        return new();
+        return new() { Version = 2 };
     }
 
     public void Save()

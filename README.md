@@ -51,8 +51,11 @@ arranca (Windows pide permiso de administrador).
 **Widget** (`Pulso.Widget.exe`): ventana nativa sin bordes, translúcida y siempre encima, que no quita el foco al
 juego ni sale en Alt+Tab. Se adapta a su forma (barra, apaisada, normal, vertical). Arrástrala, cambia su tamaño
 desde cualquier borde, doble clic abre la vista completa y clic derecho da *Análisis*, opacidad, fijar posición y
-cerrar. Al pasar el ratón por encima aparece arriba un botón para colocarlo eligiendo con iconos: mitades, cuartos,
-tercios, toda la pantalla o su tamaño en una esquina, en cualquiera de tus pantallas. Recuerda posición y tamaño en `%LOCALAPPDATA%\Pulso\widget.json`. Siempre corre como usuario normal.
+cerrar. En la vista completa, el engranaje junto a *En vivo* y *Análisis* abre *Ajustes*: dónde colocarlo eligiendo con
+iconos (mitades, cuartos, tercios, toda la pantalla o su tamaño en una esquina, en cualquiera de tus pantallas), la
+ventana, los avisos en partida (con límites de temperatura a mano), lo que hace durante la partida (dejar pasar los
+clics al juego, los resúmenes), los ventiladores y dónde se guarda todo. En una mitad, o en un tercio pegado al borde,
+se queda ese trozo de pantalla como la barra de tareas: las ventanas maximizadas ocupan el resto. Recuerda posición y tamaño en `%LOCALAPPDATA%\Pulso\widget.json`. Siempre corre como usuario normal.
 
 - Se graba solo: un juego que lleva 15 s en primer plano a pantalla completa (o listado en
   `%LOCALAPPDATA%\Pulso\games.txt`) abre una sesión; termina cuando cierras el juego. Menos de 2 min se descarta.

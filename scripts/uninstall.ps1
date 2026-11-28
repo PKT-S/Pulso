@@ -7,6 +7,8 @@ if (-not $me.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
     return
 }
 Unregister-ScheduledTask -TaskName 'Pulso' -Confirm:$false -ErrorAction SilentlyContinue
+# The widget first asked to close (WM_CLOSE): it gives back the strip of screen it may be keeping for itself.
+if (Get-Process Pulso.Widget -ErrorAction SilentlyContinue) { taskkill.exe /im Pulso.Widget.exe 2>&1 | Out-Null; Start-Sleep -Seconds 2 }
 Get-Process Pulso.Agent, Pulso.Widget -ErrorAction SilentlyContinue | Stop-Process -Force
 Remove-Item (Join-Path $env:ProgramData 'Microsoft\Windows\Start Menu\Programs\Pulso.lnk') -Force -ErrorAction SilentlyContinue
 Start-Sleep -Milliseconds 800

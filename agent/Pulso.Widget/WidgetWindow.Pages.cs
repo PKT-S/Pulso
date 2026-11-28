@@ -10,14 +10,14 @@ namespace Pulso.Widget;
 /// is the widget (on top, never takes focus, out of Alt+Tab); on any other page it behaves like an ordinary window
 /// (taskbar, Alt+Tab, keyboard, not on top), because those pages are read with the mouse, outside the game.
 /// </summary>
-public sealed partial class WidgetWindow : INav
+public sealed partial class WidgetWindow : INav, ISettingsHost
 {
-    private enum PageKind { Live, Analysis, Session, Picker, Compare, Welcome }
+    private enum PageKind { Live, Analysis, Session, Picker, Compare, Welcome, Settings }
     private bool _welcomeShown;
     private PageKind _page = PageKind.Live;
     private readonly Grid _app = new();          // the page shown in the full view, scaled with the window
     private readonly TipLayer _tips = new();
-    private readonly NavTabs _tabs = new();        // «En vivo» / «Análisis», as the dashboard's rail buttons
+    private readonly NavTabs _tabs = new();        // «En vivo» / «Análisis» / «Ajustes», as the dashboard's rail buttons
     private AnalysisView? _analysis;
     private Page? _current;
     private readonly Stack<Func<Page>> _back = new();
@@ -27,7 +27,7 @@ public sealed partial class WidgetWindow : INav
     {
         TipLayer.Current = _tips;
         _app.LayoutTransform = _fullScale;
-        _tabs.Changed += v => { if (v) Analysis(); else Live(); };
+        _tabs.Changed += v => { if (v == 1) Analysis(); else if (v == 2) OpenSettings(); else Live(); };
         PutTabs(_full.TabsSlot);
         // Test aid (with a demo): PULSO_WIDGET_PAGE=analysis | session[:id] | compare opens that page at start.
         if (Program.Demo && Environment.GetEnvironmentVariable("PULSO_WIDGET_PAGE") is { } start)
@@ -36,6 +36,7 @@ public sealed partial class WidgetWindow : INav
                 await Task.Delay(400);
                 if (start == "analysis") { Analysis(); return; }
                 if (start == "welcome") { Welcome(); return; }
+                if (start == "settings") { OpenSettings(); return; }
                 await History.Load();
                 var last = History.Sessions.LastOrDefault();
                 if (start.StartsWith("session") && last is not null)
@@ -69,7 +70,7 @@ public sealed partial class WidgetWindow : INav
         if (Program.Demo && Environment.GetEnvironmentVariable("PULSO_WIDGET_TOGGLE") == "1")
         {
             var flip = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(3) };
-            flip.Tick += (_, _) => { Tr($"toggle to {(_page == PageKind.Live ? "analysis" : "live")}"); _tabs.Pick(_page == PageKind.Live, true); };
+            flip.Tick += (_, _) => { Tr($"toggle to {(_page == PageKind.Live ? "analysis" : "live")}"); _tabs.Pick(_page == PageKind.Live ? 1 : 0, true); };
             flip.Start();
         }
         PreviewKeyDown += (_, e) =>
@@ -93,7 +94,7 @@ public sealed partial class WidgetWindow : INav
     public void Live()
     {
         _page = PageKind.Live; _current = null; _back.Clear();
-        _tabs.Pick(false, false);
+        _tabs.Pick(0, false);
         PutTabs(_full.TabsSlot);
         if (_mode == Mode.Full) ShowInApp(_full);
         Interactive(false);
@@ -127,6 +128,34 @@ public sealed partial class WidgetWindow : INav
         Show(new WelcomeView(this, _last, _markKey, Live), PageKind.Welcome);
     }
 
+    /// <summary>«Ajustes»: where the widget goes, the window, the in-game alerts, the fans and the keys.</summary>
+    public void OpenSettings()
+    {
+        EnsureFull();
+        _back.Clear();
+        Show(new SettingsView(this, this), PageKind.Settings);
+    }
+
+    // «Ajustes» changes the window through these
+    Settings ISettingsHost.Prefs => _set;
+    void ISettingsHost.SavePrefs() => Save();
+    FrameworkElement ISettingsHost.PlacePicker(Action placed, double k) => PlacePicker(placed, k);
+    void ISettingsHost.SetOpacity(double v, bool keep) { ApplyOpacity(v); _set.Opacity = v; if (keep) Save(); }
+    void ISettingsHost.SetMakeRoom(bool on) => SetMakeRoom(on);
+    void ISettingsHost.TestAlert() => _toast.Show("GPU a 86 °C: cerca de su límite (aviso de prueba)", Palette.Neg, _set.AlertSeconds);
+    void ISettingsHost.OpenPrefsFolder()
+    {
+        var dir = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Pulso");
+        try { System.IO.Directory.CreateDirectory(dir); System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("explorer.exe", $"\"{dir}\"") { UseShellExecute = false }); }
+        catch { /* no Explorer: nothing to open */ }
+    }
+    // on a page the window is ordinary (not on top); the live view puts it back on top if asked
+    void ISettingsHost.SetTopmost(bool on) { _set.Topmost = on; if (!_interactive) Topmost = on; Save(); }
+    void ISettingsHost.StartSize() => ResetSize();
+    string? ISettingsHost.MarkKey => _markKey;
+    CoolerFans.Header[] ISettingsHost.Fans() => _last?.Raw is { } raw && raw.Is() ? CoolerFans.Read(raw.O("cpu")) : [];
+    void ISettingsHost.SetFan(string? choice) { _set.CpuFan = CoolerFans.Choice = choice; Save(); Render(_last); }
+
     /// <summary>Test aid: the menu or the placement panel drawn on the app's ground, off screen.</summary>
     private System.Windows.Media.Imaging.BitmapSource SnapPart(string part)
     {
@@ -135,7 +164,7 @@ public sealed partial class WidgetWindow : INav
         {
             GetWindowRect(Hwnd, out var now);
             var screens = Screens();
-            for (var i = 0; i < screens.Count; i++) parts.Add(PlacerPanel(screens, i, now, _ => { }));
+            for (var i = 0; i < screens.Count; i++) parts.Add(MenuStyle.Panel(PlacerPanel(screens, i, now, _ => { })));
         }
         else
         {
@@ -190,13 +219,13 @@ public sealed partial class WidgetWindow : INav
     public void Back()
     {
         if (_back.Count > 0) { var p = _back.Pop()(); Show(p, p is AnalysisView ? PageKind.Analysis : p is SessionView ? PageKind.Session : PageKind.Compare); (p as AnalysisView)?.Live(_last); return; }
-        if (_page != PageKind.Analysis) Analysis(); else Live();
+        if (_page is PageKind.Analysis or PageKind.Settings or PageKind.Welcome) Live(); else Analysis();
     }
 
     private void Show(Page p, PageKind k)
     {
         _page = k; _current = p;
-        _tabs.Pick(true, false);
+        _tabs.Pick(k == PageKind.Settings ? 2 : 1, false);
         PutTabs(p.TabsSlot);
         if (_mode == Mode.Full) ShowInApp(p);
         p.CacheScale = _scale;
@@ -213,6 +242,7 @@ public sealed partial class WidgetWindow : INav
     private void Interactive(bool on)
     {
         if (_interactive == on || Hwnd == 0) return;
+        if (on) PassClicks(false); // a page is used with the pointer
         _interactive = on;
         const int GWL_EXSTYLE = -20, WS_EX_NOACTIVATE = 0x08000000, WS_EX_TOOLWINDOW = 0x80, WS_EX_APPWINDOW = 0x40000;
         // Not ShowInTaskbar: WPF hides and shows the window again to apply it, which flashes. The style changes in place

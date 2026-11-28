@@ -213,6 +213,18 @@ Test("Aviso de temperatura con tu límite", () =>
     Eq(null, never.Check(S(11)), "«Nunca»");
 });
 
+Test("Nombre del kit de RAM desde su referencia", () =>
+{
+    Eq("Corsair Vengeance RGB", FullView.RamModel("Corsair", "CMH32GX5M2B6000Z30"));
+    Eq("Corsair Vengeance", FullView.RamModel("Corsair", "CMK32GX5M2B6000C36"));
+    Eq("G.Skill Trident Z5 Neo RGB", FullView.RamModel("G.Skill", "F5-6000J3038F16GX2-TZ5NR"));
+    Eq("Kingston Fury Renegade", FullView.RamModel("Kingston", "KF560C32RS-16"));
+    Eq("Kingston Fury Beast", FullView.RamModel("Kingston", "KF556C40BB-16"));
+    Eq("G.Skill F5-6000J3038F16G", FullView.RamModel("G.Skill", "F5-6000J3038F16G"));
+    Eq("ABC-123", FullView.RamModel(null, "ABC-123"));
+    Eq(null, FullView.RamModel(null, null));
+});
+
 Test("Nombres de superposiciones", () =>
 {
     Eq("la superposición de NVIDIA", Diagnosis.OverlayName("NVIDIA Overlay.exe"));

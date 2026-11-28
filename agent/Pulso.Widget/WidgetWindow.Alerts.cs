@@ -54,16 +54,17 @@ public sealed partial class WidgetWindow
         if (s.RamTotal is > 0) Diagnosis.RamTotal = s.RamTotal;
         // the first time the agent answers (and no game is running), the first-run page
         if (!_set.WelcomeSeen && !_welcomeShown && !Program.Demo && s.Game is null) Welcome();
-        else if (!_weeklyTried && s.Game is null && !Program.Demo) { _weeklyTried = true; _ = Weekly(); }
+        else if (!_weeklyTried && s.Game is null && !Program.Demo && _set.WeeklySummary) { _weeklyTried = true; _ = Weekly(); }
         _toast.Scale = _mode == Mode.Full ? _scale : Math.Max(0.8, _scale);
         _alerts.GpuTemp = _set.AlertGpuTemp; _alerts.CpuTemp = _set.AlertCpuTemp; _alerts.Off = [.. _set.AlertsOff];
-        if (_set.Alerts && _alerts.Check(s) is { } a) _toast.Show(a.Text, a.Tone, 6);
+        if (_set.Alerts && _alerts.Check(s) is { } a) _toast.Show(a.Text, a.Tone, _set.AlertSeconds);
+        PassClicks(_set.ClickThrough && s.Game is not null && !s.Background && !_interactive);
 
         if (s.Recording) { _wasRecording = true; _recGame = s.Game; return; }
         if (!_wasRecording) return;
         _wasRecording = false;
         var game = _recGame;
-        _ = SessionSaved(game);
+        if (_set.SessionSummary) _ = SessionSaved(game);
     }
 
     private bool _weeklyTried;

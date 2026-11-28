@@ -132,6 +132,39 @@ public sealed class Seg<T> : Border where T : notnull
     }
 }
 
+/// <summary>An on/off switch: a lit blue-to-violet track with the knob on the right when on, a dark one when off; the
+/// knob glides on a spring.</summary>
+public sealed class Toggle : Border
+{
+    private readonly Border _knob = new() { Width = 16, Height = 16, CornerRadius = new CornerRadius(8), HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(2, 0, 0, 0) };
+    private readonly TranslateTransform _x = new();
+    private readonly Spring _s;
+    private static readonly Brush OnTrack = Palette.Frozen(new LinearGradientBrush(Palette.Hex("#4f8ff7"), Palette.Hex("#8b7bf5"), 45));
+    public bool On { get; private set; }
+    public event Action<bool>? Changed;
+
+    public Toggle(bool on)
+    {
+        Width = 40; Height = 22; CornerRadius = new CornerRadius(11); BorderThickness = new Thickness(1);
+        VerticalAlignment = VerticalAlignment.Center; HorizontalAlignment = HorizontalAlignment.Right;
+        _knob.RenderTransform = _x;
+        Child = _knob;
+        _s = new Spring(520, 34, 0.05, v => _x.X = v);
+        Set(on, false, false);
+        Press.Click(this, () => Set(!On, true));
+    }
+
+    public void Set(bool on, bool raise, bool animate = true)
+    {
+        On = on;
+        Background = on ? OnTrack : Palette.Brush(Palette.Hex("#26262f"));
+        BorderBrush = on ? Brushes.Transparent : Palette.Brush(Palette.Hex("#34343d"));
+        _knob.Background = Palette.Brush(on ? Palette.Text : Palette.Muted);
+        if (animate) _s.To(on ? 18 : 0); else _s.Jump(on ? 18 : 0);
+        if (raise) Changed?.Invoke(on);
+    }
+}
+
 /// <summary>The dashboard's pill button (.btn / .btn-primary).</summary>
 public sealed class Btn : Border
 {
@@ -368,5 +401,99 @@ public sealed class Scroller : Grid
         var h = Math.Max(30, ActualHeight * vh / eh);
         _thumb.Height = h;
         _thumb.Margin = new Thickness(0, (ActualHeight - h) * View.VerticalOffset / Math.Max(1, View.ScrollableHeight), 3, 0);
+    }
+}
+
+/// <summary>A value set by hand: − and + either side of it (or the wheel over it), between a floor and a ceiling.</summary>
+public sealed class Stepper : Border
+{
+    private readonly TextBlock _value = new() { FontSize = 13, FontFamily = Palette.MonoMedium, Foreground = Palette.Brush(Palette.Text), VerticalAlignment = VerticalAlignment.Center, TextAlignment = TextAlignment.Center, MinWidth = 54 };
+    private readonly int _min, _max, _step;
+    private readonly Func<int, string> _fmt;
+    public int Value { get; private set; }
+    public event Action<int>? Changed;
+
+    public Stepper(int value, int min, int max, int step, Func<int, string> fmt)
+    {
+        _min = min; _max = max; _step = step; _fmt = fmt;
+        Ui.Pill(this); Padding = new Thickness(3);
+        Background = Palette.Brush(Palette.Surface); BorderBrush = Palette.Brush(Palette.Hex("#23232b")); BorderThickness = new Thickness(1);
+        HorizontalAlignment = HorizontalAlignment.Right; VerticalAlignment = VerticalAlignment.Center;
+        var row = new StackPanel { Orientation = Orientation.Horizontal };
+        row.Children.Add(Key("M3 8 H13", -1));
+        row.Children.Add(_value);
+        row.Children.Add(Key("M3 8 H13 M8 3 V13", 1));
+        Child = row;
+        MouseWheel += (_, e) => { Set(Value + Math.Sign(e.Delta) * _step, true); e.Handled = true; };
+        Value = Math.Clamp(value, min, max);
+        _value.Text = fmt(Value);
+    }
+
+    private Border Key(string glyph, int dir)
+    {
+        var icon = Icons.Stroke(Geometry.Parse(glyph), Palette.Soft, 12);
+        var b = new Border { Width = 26, Height = 26, Child = icon, CornerRadius = new CornerRadius(13) };
+        b.MouseEnter += (_, _) => b.Background = Palette.Brush(Palette.Hex("#2a2a34"));
+        b.MouseLeave += (_, _) => b.Background = Brushes.Transparent;
+        Press.Click(b, () => Set(Value + dir * _step, true));
+        return b;
+    }
+
+    public void Set(int v, bool raise)
+    {
+        v = Math.Clamp(v, _min, _max);
+        if (v == Value) return;
+        Value = v; _value.Text = _fmt(v);
+        if (raise) Changed?.Invoke(v);
+    }
+}
+
+/// <summary>A level dragged along a track (or nudged with the wheel): the lit part up to the knob, the value beside it.
+/// <see cref="Changed"/> follows the drag; <see cref="Done"/> comes once, on release.</summary>
+public sealed class Level : StackPanel
+{
+    private readonly Grid _track = new() { Width = 168, Height = 22, VerticalAlignment = VerticalAlignment.Center, Background = Brushes.Transparent, Cursor = Cursors.Hand };
+    private readonly Border _lit = new() { Height = 6, CornerRadius = new CornerRadius(3), HorizontalAlignment = HorizontalAlignment.Left, Background = Palette.Frozen(new LinearGradientBrush(Palette.Hex("#4f8ff7"), Palette.Hex("#8b7bf5"), 0)) };
+    private readonly Border _knob = new() { Width = 16, Height = 16, CornerRadius = new CornerRadius(8), HorizontalAlignment = HorizontalAlignment.Left, Background = Palette.Brush(Palette.Text), BorderBrush = Palette.Brush(Palette.Hex("#0e0e12")), BorderThickness = new Thickness(2) };
+    private readonly TextBlock _label = new() { FontSize = 13, FontFamily = Palette.MonoMedium, Foreground = Palette.Brush(Palette.Text), VerticalAlignment = VerticalAlignment.Center, TextAlignment = TextAlignment.Right, Width = 46 };
+    private readonly double _min, _max, _step;
+    private readonly Func<double, string> _fmt;
+    public double Value { get; private set; }
+    public event Action<double>? Changed, Done;
+
+    public Level(double value, double min, double max, double step, Func<double, string> fmt)
+    {
+        _min = min; _max = max; _step = step; _fmt = fmt;
+        Orientation = Orientation.Horizontal; HorizontalAlignment = HorizontalAlignment.Right; VerticalAlignment = VerticalAlignment.Center;
+        _track.Children.Add(new Border { Height = 6, CornerRadius = new CornerRadius(3), Background = Palette.Brush(Palette.Hex("#26262f")), BorderBrush = Palette.Brush(Palette.Hex("#34343d")), BorderThickness = new Thickness(1) });
+        _track.Children.Add(_lit);
+        _track.Children.Add(_knob);
+        Children.Add(_track);
+        _label.Margin = new Thickness(10, 0, 0, 0);
+        Children.Add(_label);
+        _track.MouseLeftButtonDown += (_, e) => { _track.CaptureMouse(); e.Handled = true; At(e.GetPosition(_track).X); };
+        _track.MouseMove += (_, e) => { if (_track.IsMouseCaptured) At(e.GetPosition(_track).X); };
+        _track.MouseLeftButtonUp += (_, e) => { if (!_track.IsMouseCaptured) return; _track.ReleaseMouseCapture(); e.Handled = true; Done?.Invoke(Value); };
+        MouseWheel += (_, e) => { Set(Value + Math.Sign(e.Delta) * _step, true); Done?.Invoke(Value); e.Handled = true; };
+        Value = Math.Clamp(value, min, max);
+        Paint();
+    }
+
+    private void At(double x) => Set(_min + Math.Clamp((x - 8) / (_track.Width - 16), 0, 1) * (_max - _min), true);
+
+    public void Set(double v, bool raise)
+    {
+        v = Math.Clamp(Math.Round(v / _step) * _step, _min, _max);
+        if (Math.Abs(v - Value) < 1e-9) return;
+        Value = v; Paint();
+        if (raise) Changed?.Invoke(v);
+    }
+
+    private void Paint()
+    {
+        var x = (Value - _min) / (_max - _min) * (_track.Width - 16);
+        _knob.Margin = new Thickness(x, 0, 0, 0);
+        _lit.Width = x + 8;
+        _label.Text = _fmt(Value);
     }
 }

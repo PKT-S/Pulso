@@ -113,7 +113,7 @@ public sealed partial class WidgetWindow : Window
         };
         // Some games push other windows down: stay on top when anything else takes the foreground.
         Deactivated += (_, _) => { if (_set.Topmost && !_interactive) { Topmost = false; Topmost = true; } };
-        Closing += (_, _) => { _cts.Cancel(); if (!_preview) Save(); };
+        Closing += (_, _) => { _cts.Cancel(); Undock(false); if (!_preview) Save(); };
     }
 
     // ------------------------------------------------------------------ building
@@ -148,7 +148,6 @@ public sealed partial class WidgetWindow : Window
         _flash.BorderBrush = Palette.Brush(Palette.Neg, 0.8);
         layer.Children.Add(_flash);
         InitToast(layer);
-        InitPlacer(layer);
 
         _shell.Child = layer;
         Content = _shell;
@@ -185,7 +184,7 @@ public sealed partial class WidgetWindow : Window
     {
         _offline.Visibility = ok ? Visibility.Collapsed : Visibility.Visible;
         _root.Opacity = ok ? 1 : 0.12;
-        if (!ok) OfflineSeen();
+        if (!ok) { OfflineSeen(); PassClicks(false); }
     }
 
     private void Render(Snapshot? s)

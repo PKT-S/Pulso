@@ -19,6 +19,8 @@ if ($hash -ne 'B2A706BC6AD475749E3B7E3409263AA1E6906D45BDCF993F6DBC0F660188F1AF'
 $sig = Get-AuthenticodeSignature $pm
 if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch 'O=Intel Corporation') { throw 'PresentMon.exe no tiene una firma válida de Intel' }
 
+# The widget first asked to close (WM_CLOSE): it gives back the strip of screen it may be keeping for itself.
+if (Get-Process Pulso.Widget -ErrorAction SilentlyContinue) { taskkill.exe /im Pulso.Widget.exe 2>&1 | Out-Null; Start-Sleep -Seconds 2 }
 Get-Process Pulso.Agent, Pulso.Widget -ErrorAction SilentlyContinue | Stop-Process -Force
 Start-Sleep -Milliseconds 800
 # Data only (no ACLs copied): the folder inherits Program Files' permissions (administrators write, users read).

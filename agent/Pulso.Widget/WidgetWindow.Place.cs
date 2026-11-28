@@ -4,15 +4,14 @@ using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
-using System.Windows.Media.Animation;
 using System.Windows.Shapes;
 
 namespace Pulso.Widget;
 
 /// <summary>
-/// Where the widget goes, picked from pictures: a small button on the top edge (shown while the pointer is over the
-/// widget, so it never sits over a game) opens a panel of screens, each with the part the widget would take: halves,
-/// quarters, thirds and the whole screen, and its own size in each corner. With more than one screen, the screen first.
+/// Where the widget goes, picked from pictures (in «Ajustes», and from the right-click menu): screens, each with the part
+/// the widget would take: halves, quarters, thirds and the whole screen, and its own size in each corner. With more than
+/// one screen, the screen first. A half, or a third against an edge, is kept as the widget's own strip (WidgetWindow.Dock).
 /// </summary>
 public sealed partial class WidgetWindow
 {
@@ -21,86 +20,37 @@ public sealed partial class WidgetWindow
 
     private sealed record Screen(Rc Bounds, Rc Work, bool Primary);
 
-    private readonly Border _placeBtn = new();
     private Popup? _placer;
-    private DateTime _placerClosed;
 
-    /// <summary>The button on the top edge, in the middle: a little screen split in parts.</summary>
-    private void InitPlacer(Grid layer)
-    {
-        var icon = new Path
-        {
-            Data = Geometry.Parse("M1 1 H15 V11 H1 Z M8 1 V11 M8 6 H15"), Stroke = Palette.Brush(Palette.Soft), StrokeThickness = 1.4,
-            StrokeLineJoin = PenLineJoin.Round, Width = 15, Height = 11, Stretch = Stretch.Uniform,
-        };
-        _placeBtn.Child = icon;
-        _placeBtn.Width = 38; _placeBtn.Height = 20; _placeBtn.CornerRadius = new CornerRadius(10);
-        _placeBtn.HorizontalAlignment = HorizontalAlignment.Center; _placeBtn.VerticalAlignment = VerticalAlignment.Top;
-        _placeBtn.Margin = new Thickness(0, 4, 0, 0);
-        _placeBtn.Background = Palette.Brush(Palette.Hex("#1d1d24"), 0.94);
-        _placeBtn.BorderBrush = Palette.Brush(Palette.Hex("#34343f")); _placeBtn.BorderThickness = new Thickness(1);
-        _placeBtn.Cursor = Cursors.Hand;
-        _placeBtn.ToolTip = "Colocar en la pantalla";
-        _placeBtn.Opacity = 0; _placeBtn.Visibility = Visibility.Collapsed;
-        _placeBtn.MouseEnter += (_, _) => { _placeBtn.Background = Palette.Brush(Palette.Hex("#2a2a35")); icon.Stroke = Palette.Brush(Palette.Text); };
-        _placeBtn.MouseLeave += (_, _) => { _placeBtn.Background = Palette.Brush(Palette.Hex("#1d1d24"), 0.94); icon.Stroke = Palette.Brush(Palette.Soft); };
-        // the window's own handler would start a drag
-        _placeBtn.MouseLeftButtonDown += (_, e) => e.Handled = true;
-        _placeBtn.MouseLeftButtonUp += (_, e) =>
-        {
-            e.Handled = true;
-            // the click that closed the panel (outside it, on this button) does not open it again
-            if ((DateTime.UtcNow - _placerClosed).TotalMilliseconds > 300) OpenPlacer();
-        };
-        layer.Children.Add(_placeBtn);
-
-        MouseEnter += (_, _) => ShowPlaceButton(true);
-        MouseLeave += (_, _) => ShowPlaceButton(false);
-    }
-
-    private void ShowPlaceButton(bool show)
-    {
-        if (!show && (_placer?.IsOpen == true || _dragging)) return;
-        if (show) _placeBtn.Visibility = Visibility.Visible;
-        var a = new DoubleAnimation(show ? 1 : 0, TimeSpan.FromSeconds(show ? 0.16 : 0.3));
-        if (!show) a.Completed += (_, _) => { if (!IsMouseOver && _placer?.IsOpen != true) _placeBtn.Visibility = Visibility.Collapsed; };
-        _placeBtn.BeginAnimation(OpacityProperty, a);
-    }
-
-    /// <summary>Opens the panel under the button (or wherever the screen leaves room for it).</summary>
+    /// <summary>«Colocar en la pantalla…» from the right-click menu: the picker where the pointer is.</summary>
     private void OpenPlacer()
     {
-        var screens = Screens();
-        if (screens.Count == 0) return;
-        GetWindowRect(Hwnd, out var now);
-        var mine = WorkAreaPx(MonitorFromWindow(Hwnd, 2));
-        var at = screens.FindIndex(s => s.Work.L == mine.L && s.Work.T == mine.T && s.Work.R == mine.R && s.Work.B == mine.B);
-        if (_placer is null)
-        {
-            // centred under the button; above it when the widget is at the bottom of the screen (12 is the shadow's room)
-            _placer = new Popup
-            {
-                AllowsTransparency = true, StaysOpen = false, PopupAnimation = PopupAnimation.Fade, Placement = PlacementMode.Custom, PlacementTarget = _placeBtn,
-                CustomPopupPlacementCallback = (pop, target, _) =>
-                [
-                    new CustomPopupPlacement(new Point((target.Width - pop.Width + 12) / 2, target.Height + 6), PopupPrimaryAxis.Horizontal),
-                    new CustomPopupPlacement(new Point((target.Width - pop.Width + 12) / 2, -pop.Height + 6), PopupPrimaryAxis.Horizontal),
-                ],
-            };
-            _placer.Closed += (_, _) => { _placerClosed = DateTime.UtcNow; ShowPlaceButton(IsMouseOver); };
-        }
-        _placeBtn.Visibility = Visibility.Visible; _placeBtn.BeginAnimation(OpacityProperty, null); _placeBtn.Opacity = 1;
-        _placer.Child = PlacerPanel(screens, Math.Max(0, at), now, zone => { _placer.IsOpen = false; Place(zone.Screen, zone.Zone); });
+        _placer ??= new Popup { AllowsTransparency = true, StaysOpen = false, PopupAnimation = PopupAnimation.Fade, Placement = PlacementMode.MousePoint, PlacementTarget = this };
+        var title = Ui.Text(14, Palette.Text, Palette.Sans, "Colocar Pulso");
+        title.FontWeight = FontWeights.Bold;
+        var panel = new StackPanel();
+        panel.Children.Add(title);
+        panel.Children.Add(PlacePicker(() => _placer.IsOpen = false));
+        _placer.Child = MenuStyle.Panel(panel);
         _placer.IsOpen = true;
     }
 
-    /// <summary>The panel: the screen picker (with more than one), the 4 × 4 parts and the name of the one under the pointer.</summary>
-    private FrameworkElement PlacerPanel(List<Screen> screens, int pick, Rc now, Action<(Screen Screen, Zone Zone)> place)
+    /// <summary>The picker for the screen the widget is on (the «Ajustes» page and the menu's panel); <paramref name="placed"/>
+    /// runs after a choice.</summary>
+    internal FrameworkElement PlacePicker(Action placed, double k = 1)
     {
-        var root = new StackPanel { Width = 4 * 68 };
-        var title = Ui.Text(14, Palette.Text, Palette.Sans, "Colocar Pulso");
-        title.FontWeight = FontWeights.Bold;
-        root.Children.Add(title);
+        var screens = Screens().Select(s => s with { Work = Unreserved(s.Work, s.Bounds) }).ToList();
+        if (screens.Count == 0) return new TextBlock();
+        GetWindowRect(Hwnd, out var now);
+        int cx = (now.L + now.R) / 2, cy = (now.T + now.B) / 2;
+        var at = Math.Max(0, screens.FindIndex(s => cx >= s.Bounds.L && cx < s.Bounds.R && cy >= s.Bounds.T && cy < s.Bounds.B));
+        return PlacerPanel(screens, at, now, z => { placed(); Place(z.Screen, z.Zone); }, k);
+    }
+
+    /// <summary>The screen picker (with more than one), the 4 × 4 parts and the name of the one under the pointer.</summary>
+    private FrameworkElement PlacerPanel(List<Screen> screens, int pick, Rc now, Action<(Screen Screen, Zone Zone)> place, double k = 1)
+    {
+        var root = new StackPanel { Width = 4 * 68 * k, HorizontalAlignment = HorizontalAlignment.Center };
         var caption = Ui.Text(12, Palette.Muted, Palette.Sans, "");
         caption.Margin = new Thickness(0, 3, 0, 12);
         caption.TextTrimming = TextTrimming.CharacterEllipsis;
@@ -108,7 +58,7 @@ public sealed partial class WidgetWindow
 
         var chips = new UniformGrid { Rows = 1, Columns = screens.Count, Margin = new Thickness(-3, 0, -3, 12) };
         if (screens.Count > 1) root.Children.Add(chips);
-        var grid = new UniformGrid { Columns = 4, Margin = new Thickness(0, 0, 0, -8) };
+        var grid = new UniformGrid { Columns = 4, Margin = new Thickness(0, 0, 0, -8 * k) };
         root.Children.Add(grid);
 
         var idle = "";
@@ -123,10 +73,11 @@ public sealed partial class WidgetWindow
             foreach (var z in zones)
             {
                 var r = Rect(screen, z, now);
-                var tile = Tile(screen, z, ReferenceEquals(z, current));
-                tile.MouseEnter += (_, _) => caption.Text = $"{z.Name} · {r.R - r.L} × {r.B - r.T}";
+                var tile = Tile(screen, z, ReferenceEquals(z, current), k);
+                var room = _set.MakeRoom && EdgeOf(z) is not null ? " · aparta las ventanas maximizadas" : "";
+                tile.MouseEnter += (_, _) => caption.Text = $"{z.Name} · {r.R - r.L} × {r.B - r.T}{room}";
                 tile.MouseLeave += (_, _) => caption.Text = idle;
-                tile.MouseLeftButtonUp += (_, e) => { e.Handled = true; place((screen, z)); };
+                Press.Click(tile, () => place((screen, z)));
                 grid.Children.Add(tile);
             }
             for (var i = 0; i < chips.Children.Count; i++) ((ScreenChip)chips.Children[i]).On = i == s;
@@ -138,11 +89,11 @@ public sealed partial class WidgetWindow
             var sc = screens[i];
             chip.MouseEnter += (_, _) => caption.Text = $"Pantalla {n + 1}{(sc.Primary ? ", la principal" : "")} · {sc.Bounds.R - sc.Bounds.L} × {sc.Bounds.B - sc.Bounds.T}";
             chip.MouseLeave += (_, _) => caption.Text = idle;
-            chip.MouseLeftButtonUp += (_, e) => { e.Handled = true; Show(n); };
+            Press.Click(chip, () => Show(n));
             chips.Children.Add(chip);
         }
         Show(pick);
-        return MenuStyle.Panel(root);
+        return root;
     }
 
     /// <summary>The 16 places: halves; quarters; thirds along the long side and the whole screen; each corner.</summary>
@@ -192,22 +143,25 @@ public sealed partial class WidgetWindow
     {
         GetWindowRect(Hwnd, out var now);
         var r = Rect(s, z, now);
+        Undock(true);
         void Go() => SetWindowPos(Hwnd, 0, r.L, r.T, r.R - r.L, r.B - r.T, SWP_NOZORDER | SWP_NOACTIVATE);
         Go();
         Dispatcher.InvokeAsync(() =>
         {
             GetWindowRect(Hwnd, out var got);
             if (!Same(got, r)) Go();
+            if (EdgeOf(z) is { } edge) DockTo(edge, r); // on a half or an edge third: maximised windows keep to the rest
             Save();
             UpdateHz();
+            (_current as SettingsView)?.Placed();
         }, System.Windows.Threading.DispatcherPriority.Background);
     }
 
     /// <summary>A picture of the screen (its own shape) with the zone lit in the frames' blue.</summary>
-    private static Border Tile(Screen s, Zone z, bool current)
+    private static Border Tile(Screen s, Zone z, bool current, double k)
     {
         double sw = s.Work.R - s.Work.L, sh = s.Work.B - s.Work.T, aspect = sw / sh;
-        double w = aspect >= 1 ? 54 : 46 * aspect, h = aspect >= 1 ? 54 / aspect : 46;
+        double w = (aspect >= 1 ? 54 : 46 * aspect) * k, h = (aspect >= 1 ? 54 / aspect : 46) * k;
         var c = new Canvas { Width = w, Height = h };
         c.Children.Add(new Rectangle { Width = w, Height = h, RadiusX = 3, RadiusY = 3, Fill = Palette.Brush(Palette.Hex("#111116")), Stroke = Palette.Brush(Palette.Hex("#3a3a46")), StrokeThickness = 1 });
         double zx, zy, zw, zh;
@@ -225,7 +179,7 @@ public sealed partial class WidgetWindow
 
         var tile = new Border
         {
-            Width = 62, Height = h + 10, CornerRadius = new CornerRadius(8), Margin = new Thickness(0, 0, 0, 8), Child = c,
+            Width = 62 * k, Height = h + 10 * k, CornerRadius = new CornerRadius(8), Margin = new Thickness(0, 0, 0, 8 * k), Child = c,
             Background = Palette.Brush(current ? Palette.Hex("#1f2a3d") : Palette.Hex("#1a1a21")),
             BorderBrush = Palette.Brush(current ? Palette.Frames : Palette.Hex("#1a1a21"), current ? 0.7 : 1), BorderThickness = new Thickness(1),
             Cursor = Cursors.Hand,

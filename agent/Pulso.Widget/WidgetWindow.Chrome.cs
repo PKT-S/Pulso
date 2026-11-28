@@ -31,6 +31,7 @@ public sealed partial class WidgetWindow
             GetCursorPos(out var p);
             int dx = p.X - _dragFrom.X, dy = p.Y - _dragFrom.Y;
             if (!_moved && Math.Abs(dx) < 3 && Math.Abs(dy) < 3) return;
+            if (!_moved && _edges == 0) Undock(true); // moved by hand: it floats again, and the space goes back
             _moved = true;
             if (_edges == 0) MoveBy(p, dx, dy); else ResizeBy(dx, dy);
         };
@@ -47,8 +48,12 @@ public sealed partial class WidgetWindow
             DwmSetWindowAttribute(Hwnd, 33, ref round, 4);
             DwmSetWindowAttribute(Hwnd, 34, ref edge, 4);
             ApplyOpacity(_set.Opacity);
+            // Test aid (with a demo): PULSO_WIDGET_TEST_OPACITY=<0.4–1> applies that opacity 2 s after opening, as the menu does.
+            if (Program.Demo && double.TryParse(Environment.GetEnvironmentVariable("PULSO_WIDGET_TEST_OPACITY"), System.Globalization.CultureInfo.InvariantCulture, out var to))
+                _ = Dispatcher.InvokeAsync(async () => { await Task.Delay(2000); ApplyOpacity(to); Tr($"opacity {to}"); });
             UpdateHz();
             RegisterMarkKey();
+            Redock();
         };
     }
 
@@ -87,17 +92,21 @@ public sealed partial class WidgetWindow
 
         menu.Items.Add(Item("Vista completa", FullSize, MenuStyle.Expand, "doble clic"));
         menu.Items.Add(Item("Análisis", Analysis, MenuStyle.Chart));
+        menu.Items.Add(Item("Ajustes", OpenSettings, NavTabs.SettingsIcon));
         menu.Items.Add(Item("Cómo funciona Pulso", Welcome, MenuStyle.Help));
         menu.Items.Add(new Separator());
 
         // the window
         menu.Items.Add(Item("Colocar en la pantalla…", () => Dispatcher.InvokeAsync(OpenPlacer), MenuStyle.Place));
         var op = Sub("Opacidad", MenuStyle.Opacity, $"{_set.Opacity * 100:0} %");
-        foreach (var v in new[] { 1.0, 0.9, 0.8, 0.7, 0.6 })
+        double[] levels = [1.0, 0.9, 0.8, 0.7, 0.6];
+        foreach (var v in levels)
             op.Items.Add(Choice($"{v * 100:0} %", Math.Abs(_set.Opacity - v) < 0.01, () => { ApplyOpacity(v); _set.Opacity = v; Save(); }));
+        if (!levels.Any(v => Math.Abs(_set.Opacity - v) < 0.01)) op.Items.Add(Choice($"{_set.Opacity * 100:0} % (en Ajustes)", true, OpenSettings));
         menu.Items.Add(op);
         menu.Items.Add(Switch("Siempre encima", _set.Topmost, () => { _set.Topmost = !_set.Topmost; Topmost = _set.Topmost; Save(); }, MenuStyle.Layers));
         menu.Items.Add(Switch("Fijar posición", _set.Locked, () => { _set.Locked = !_set.Locked; Save(); }, MenuStyle.Lock));
+        menu.Items.Add(Switch("Apartar las ventanas maximizadas", _set.MakeRoom, () => SetMakeRoom(!_set.MakeRoom), MenuStyle.Place));
         menu.Items.Add(Item("Restablecer tamaño", ResetSize, MenuStyle.Reset));
         menu.Items.Add(new Separator());
 
@@ -108,11 +117,14 @@ public sealed partial class WidgetWindow
         MenuItem Limit(string name, int[] options, Func<int> get, Action<int> set)
         {
             var m = new MenuItem { Header = name, InputGestureText = get() == 0 ? "nunca" : $"desde {get()} °C", IsEnabled = _set.Alerts };
-            foreach (var o in options.Append(0)) { var v = o; m.Items.Add(Choice(v == 0 ? "Nunca" : $"Desde {v} °C", get() == v, () => { set(v); Save(); })); }
+            foreach (var o in options) { var v = o; m.Items.Add(Choice($"Desde {v} °C", get() == v, () => { set(v); Save(); })); }
+            var manual = get() != 0 && !options.Contains(get());
+            m.Items.Add(Choice(manual ? $"Manual: desde {get()} °C" : "Manual…", manual, OpenSettings));
+            m.Items.Add(Choice("Nunca", get() == 0, () => { set(0); Save(); }));
             return m;
         }
-        alerts.Items.Add(Limit("Temperatura de la GPU", [80, 85, 90], () => _set.AlertGpuTemp, v => _set.AlertGpuTemp = v));
-        alerts.Items.Add(Limit("Temperatura de la CPU", [85, 88, 95], () => _set.AlertCpuTemp, v => _set.AlertCpuTemp = v));
+        alerts.Items.Add(Limit("Temperatura de la GPU", Settings.GpuPresets, () => _set.AlertGpuTemp, v => _set.AlertGpuTemp = v));
+        alerts.Items.Add(Limit("Temperatura de la CPU", Settings.CpuPresets, () => _set.AlertCpuTemp, v => _set.AlertCpuTemp = v));
         alerts.Items.Add(new Separator());
         foreach (var (k, label) in new[] { ("ram", "RAM casi llena"), ("vram", "VRAM casi llena"), ("ping", "Ping disparado"), ("loss", "Pérdida de paquetes"),
                                            ("streak", "Racha de tirones"), ("composed", "Windows componiendo el juego") })
@@ -135,6 +147,7 @@ public sealed partial class WidgetWindow
         fans.IsEnabled = heads.Length > 0;
         menu.Items.Add(fans);
 
+        menu.Items.Add(Switch("Dejar pasar los clics en partida", _set.ClickThrough, () => { _set.ClickThrough = !_set.ClickThrough; Save(); }, MenuStyle.Layers));
         var mark = Item("Marcar un momento", OnMarkKey, MenuStyle.Flag, _markKey ?? "sin tecla");
         mark.ToolTip = _markKey is null ? "Otro programa usa las teclas de marcar; desde aquí sí puedes marcar" : $"Durante la partida, {_markKey} marca el momento sin salir del juego";
         menu.Items.Add(mark);
@@ -165,16 +178,31 @@ public sealed partial class WidgetWindow
 
     /// <summary>Whole-window alpha (a layered window with one alpha value, composed by DWM; cheap, unlike per-pixel
     /// transparency). Fully opaque windows are not layered at all.</summary>
-    private void ApplyOpacity(double v)
+    private void ApplyOpacity(double v) { _alpha = Math.Clamp(v, 0.4, 1); ApplyExStyle(); }
+
+    /// <summary>«Dejar pasar los clics»: while a game has the screen, the pointer goes through the widget to the game
+    /// (a transparent layered window). Back as soon as the game loses the screen or a page opens.</summary>
+    private void PassClicks(bool on)
     {
-        v = Math.Clamp(v, 0.4, 1);
-        const int GWL_EXSTYLE = -20, WS_EX_LAYERED = 0x80000;
-        var ex = GetWindowLongPtr(Hwnd, GWL_EXSTYLE);
-        if (v >= 0.999) { SetWindowLongPtr(Hwnd, GWL_EXSTYLE, ex & ~(nint)WS_EX_LAYERED); return; }
-        SetWindowLongPtr(Hwnd, GWL_EXSTYLE, ex | WS_EX_LAYERED);
-        SetLayeredWindowAttributes(Hwnd, 0, (byte)Math.Round(v * 255), 2 /* LWA_ALPHA */);
+        if (on == _passClicks || Hwnd == 0) return;
+        _passClicks = on;
+        Tr($"pass clicks {on}");
+        ApplyExStyle();
     }
-    private bool _dragging, _moved;
+
+    private void ApplyExStyle()
+    {
+        const int GWL_EXSTYLE = -20, WS_EX_LAYERED = 0x80000, WS_EX_TRANSPARENT = 0x20;
+        var ex = GetWindowLongPtr(Hwnd, GWL_EXSTYLE);
+        _seeThrough = _alpha < 0.999 || _passClicks;
+        ex = _passClicks ? ex | WS_EX_TRANSPARENT : ex & ~(nint)WS_EX_TRANSPARENT;
+        if (!_seeThrough) { SetWindowLongPtr(Hwnd, GWL_EXSTYLE, ex & ~(nint)WS_EX_LAYERED); return; }
+        SetWindowLongPtr(Hwnd, GWL_EXSTYLE, ex | WS_EX_LAYERED);
+        SetLayeredWindowAttributes(Hwnd, 0, (byte)Math.Round(_alpha * 255), 2 /* LWA_ALPHA */);
+    }
+    private double _alpha = 1;
+    private bool _passClicks;
+    private bool _dragging, _moved, _seeThrough;
     private Pt _dragFrom;
     private Rc _dragRect;
 
@@ -218,7 +246,7 @@ public sealed partial class WidgetWindow
     /// <summary>Resizes from the grabbed edges, between the minimum size and the whole screen, never past its edges.</summary>
     private void ResizeBy(int dx, int dy)
     {
-        var wa = WorkAreaPx(MonitorFromWindow(Hwnd, 2));
+        var wa = BaseWork(MonitorFromWindow(Hwnd, 2));
         int m = Px(Margin0);
         int minW = Px(MinWidth), minH = Px(MinHeight);
         int maxW = wa.R - wa.L + 2 * m, maxH = wa.B - wa.T + 2 * m;
@@ -238,9 +266,20 @@ public sealed partial class WidgetWindow
     private void EndDrag()
     {
         if (!_dragging) return;
+        var edges = _edges;
         _dragging = false; _edges = 0;
         if (IsMouseCaptured) ReleaseMouseCapture();
-        if (_moved) { Save(); UpdateHz(); }
+        if (!_moved) return;
+        // resized while on an edge: still against it keeps the strip (now of the new size), pulled off it floats
+        if (edges != 0 && _set.Dock is { } dock)
+        {
+            var r = Now();
+            var wa = BaseWork(MonitorFromWindow(Hwnd, 2));
+            bool spans = dock is 1 or 3 ? Math.Abs(r.L - wa.L) <= 2 && Math.Abs(r.R - wa.R) <= 2 : Math.Abs(r.T - wa.T) <= 2 && Math.Abs(r.B - wa.B) <= 2;
+            bool against = dock switch { 0 => Math.Abs(r.L - wa.L) <= 2, 1 => Math.Abs(r.T - wa.T) <= 2, 2 => Math.Abs(r.R - wa.R) <= 2, _ => Math.Abs(r.B - wa.B) <= 2 };
+            if (spans && against) DockTo(dock, r); else Undock(true);
+        }
+        Save(); UpdateHz();
     }
 
     /// <summary>Times the animations to the refresh rate of the screen the widget is on (a 240 Hz main screen, a 60 Hz second one).</summary>
@@ -265,10 +304,19 @@ public sealed partial class WidgetWindow
     {
         const int WM_GETMINMAXINFO = 0x24, WM_SYSCOMMAND = 0x112, SC_MAXIMIZE = 0xF030, SC_MINIMIZE = 0xF020;
         if (msg == 0x7E) UpdateHz(); // WM_DISPLAYCHANGE
+        // WPF takes WS_EX_LAYERED off any window it did not create transparent (HwndTarget, WM_STYLECHANGING): kept on
+        // while the widget is see-through, so the whole-window alpha holds.
+        if (msg == 0x7C && (int)wParam == -20 && _seeThrough) // WM_STYLECHANGING, GWL_EXSTYLE
+        {
+            Marshal.WriteInt32(lParam, 4, Marshal.ReadInt32(lParam, 4) | 0x80000 | (_passClicks ? 0x20 : 0)); // STYLESTRUCT.styleNew |= WS_EX_LAYERED (and TRANSPARENT)
+            handled = true;
+            return 0;
+        }
         if (msg == 0x312 && (int)wParam == HotkeyId) { OnMarkKey(); handled = true; return 0; } // WM_HOTKEY
+        if (AppBarMessage(msg, wParam)) { handled = true; return 0; }
         if (msg == WM_GETMINMAXINFO)
         {
-            var wa = WorkAreaPx(MonitorFromWindow(hwnd, 2));
+            var wa = BaseWork(MonitorFromWindow(hwnd, 2));
             var m = 2 * Px(Margin0);
             Marshal.WriteInt32(lParam, 32, wa.R - wa.L + m);
             Marshal.WriteInt32(lParam, 36, wa.B - wa.T + m);
@@ -280,6 +328,7 @@ public sealed partial class WidgetWindow
     /// <summary>Back to the default size, top right of the screen it is on.</summary>
     private void ResetSize()
     {
+        Undock(true);
         var wa = WorkAreaPx(MonitorFromWindow(Hwnd, 2));
         var k = VisualTreeHelper.GetDpi(this).DpiScaleX;
         int w = (int)(Settings.DefaultWidth * k), h = (int)(Settings.DefaultHeight * k), m = Px(Margin0);
@@ -291,6 +340,7 @@ public sealed partial class WidgetWindow
     /// portrait one; kept where it is as far as the screen allows.</summary>
     private void FullSize()
     {
+        Undock(true);
         var wa = WorkAreaPx(MonitorFromWindow(Hwnd, 2));
         var k = VisualTreeHelper.GetDpi(this).DpiScaleX;
         int waW = wa.R - wa.L, waH = wa.B - wa.T, edge = (int)(16 * k);
