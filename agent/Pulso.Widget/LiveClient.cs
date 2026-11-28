@@ -35,6 +35,24 @@ public sealed record Snapshot
     public JsonElement Raw { get; init; }
 }
 
+/// <summary>The stutter experiment's block now, for the live status ("prueba: sensores en pausa"), or null.</summary>
+public static class ExperimentText
+{
+    public static string? Of(JsonElement raw)
+    {
+        if (raw.ValueKind != JsonValueKind.Object || !raw.TryGetProperty("experiment", out var e) || e.ValueKind != JsonValueKind.Object) return null;
+        if (!e.TryGetProperty("condition", out var c) || c.ValueKind != JsonValueKind.Number) return null;
+        var cond = c.GetInt32();
+        return "prueba: " + (cond switch
+        {
+            1 => "sensores en pausa",
+            2 => "apps en el otro CCD",
+            3 => "sensores en pausa y apps en el otro CCD",
+            _ => "todo normal",
+        });
+    }
+}
+
 /// <summary>
 /// The agent's live WebSocket (127.0.0.1 only): 2 messages a second during a game (each carries every frame since the last), 1 when there is none (nothing to
 /// animate then, so the widget idles). Reconnects every 2 s when the agent

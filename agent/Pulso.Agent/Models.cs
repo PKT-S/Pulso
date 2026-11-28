@@ -22,6 +22,7 @@ public sealed record LiveSnapshot
     public DiskInfo? Disk { get; set; }
     public NetInfo Net { get; set; } = new();
     public AgentInfo Agent { get; set; } = new();
+    public ExperimentInfo Experiment { get; set; } = new();
     public List<StutterEvent> Events { get; set; } = [];
     public int Stutters60 { get; set; }
 }
@@ -200,6 +201,18 @@ public sealed class AgentInfo
     public bool Elevated { get; set; }
     public bool PawnIo { get; set; }
     public string PresentMon { get; set; } = "starting";
+    /// <summary>DPC/ISR measurement: off (not administrator), idle (no game), running, error.</summary>
+    public string Drivers { get; set; } = "off";
+    /// <summary>Frame times come from PresentMon's own clock (exact) rather than their arrival.</summary>
+    public bool PreciseTimes { get; set; }
+}
+
+public sealed class ExperimentInfo
+{
+    public bool On { get; set; }
+    /// <summary>Bit 0: sensors paused; bit 1: apps moved off the V-Cache cores. Null outside a recorded session.</summary>
+    public int? Condition { get; set; }
+    public int SecondsLeft { get; set; }
 }
 
 public sealed class StutterEvent
@@ -216,6 +229,8 @@ public sealed class SessionSummary
     public long Id { get; set; }
     public string Exe { get; set; } = "";
     public string Name { get; set; } = "";
+    /// <summary>The game has an icon at /api/icons/{exe}.</summary>
+    public bool Icon { get; set; }
     public long Start { get; set; }
     public double Minutes { get; set; }
     public double? Fps { get; set; }
@@ -253,8 +268,22 @@ public sealed class SessionSeriesDto
 
 public sealed class SeriesEvent
 {
+    public long Id { get; set; }
     public double T { get; set; }
     public double Ms { get; set; }
     public string Cause { get; set; } = "";
     public string Detail { get; set; } = "";
+    // Since 2026-11-27 (null before): exact time, the frame's timings, drivers, Pulso's own reads, the experiment.
+    public bool? Precise { get; set; }
+    public double? CpuBusy { get; set; }
+    public double? CpuWait { get; set; }
+    public double? GpuBusy { get; set; }
+    public double? GpuWait { get; set; }
+    public int? Mode { get; set; }
+    public double? DpcMs { get; set; }
+    public string? DpcDriver { get; set; }
+    public int? Overlap { get; set; }
+    public int? Cond { get; set; }
+    /// <summary>The black box is at /api/sessions/{id}/events/{eventId}/box.</summary>
+    public bool Box { get; set; }
 }

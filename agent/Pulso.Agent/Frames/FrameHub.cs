@@ -1,3 +1,5 @@
+using System.Diagnostics;
+
 namespace Pulso.Agent.Frames;
 
 /// <summary>
@@ -20,7 +22,15 @@ public sealed class FrameHub
     private readonly List<(long Seq, double X, double Ms)> _feed = new();
     private long _seq;
     private double _median = 0;
-    private long _lastStutterTick;
+    private long _lastStutterQpc;
+
+    // Black box: the tracked game's last frames with their timings, so each stutter can be saved with the 2 s around it.
+    // 8192 frames ≈ 34 s at 240 FPS, 8 s at 1000; 36 bytes each (≈ 300 KB, allocated once).
+    private const int RingSize = 8192;
+    private readonly BoxFrame[] _ring = new BoxFrame[RingSize];
+    private long _ringN;
+    private long _lastQpc;
+    private bool _precise;
 
     // Focus: while the game is not the foreground window (alt-tab) many games throttle themselves on purpose
     // (Source 2 sleeps ~20 ms a frame), and the switch itself drops a few frames. Those are not stutters of the game:
@@ -33,9 +43,15 @@ public sealed class FrameHub
     public bool Focused => _focused && Environment.TickCount64 - _unfocusedAt > RefocusGraceMs;
 
     /// <summary>Raised (on the PresentMon thread) for every frame of the tracked process.</summary>
-    public event Action<double>? TrackedFrame;
-    /// <summary>Raised when a tracked frame is a stutter: (ms, gpuBusyMs, cpuBusyMs).</summary>
-    public event Action<double, double?, double?>? Stutter;
+    public event Action<double, byte>? TrackedFrame;
+    /// <summary>Raised when a tracked frame is a stutter (at most one a second), with the frame and the median frame time.</summary>
+    public event Action<BoxFrame, double>? Stutter;
+
+    /// <summary>A frame of the tracked game. Qpc = when the CPU started it (Stopwatch ticks); NaN = not measured.</summary>
+    public readonly record struct BoxFrame(long Qpc, float Ms, float CpuBusy, float CpuWait, float GpuBusy, float GpuWait, byte Mode)
+    {
+        public long EndQpc => Qpc + (long)(Ms / 1000.0 * Stopwatch.Frequency);
+    }
 
     private readonly record struct WinFrame(double X, double Ms, double? Gpu, double? Lat);
 
@@ -46,9 +62,12 @@ public sealed class FrameHub
         public long Second;
     }
 
+    private static float F(double? v) => v is { } x ? (float)x : float.NaN;
+
     public void Add(in Frame f)
     {
         var nowSec = Environment.TickCount64 / 1000;
+        BoxFrame box;
         lock (_lock)
         {
             if (!_rates.TryGetValue(f.Pid, out var r)) _rates[f.Pid] = r = new RateCounter { Second = nowSec };
@@ -58,6 +77,12 @@ public sealed class FrameHub
 
             if (f.Pid != _pid || _pid == 0) return;
             _clock += f.Ms / 1000;
+            // Without PresentMon's own time, the arrival time (up to ~1 s late) is the best there is.
+            _precise = f.Qpc > 0;
+            var qpc = f.Qpc > 0 ? f.Qpc : Stopwatch.GetTimestamp() - (long)(f.Ms / 1000 * Stopwatch.Frequency);
+            box = new BoxFrame(qpc, (float)f.Ms, F(f.CpuBusy), F(f.CpuWait), F(f.GpuBusy), F(f.GpuWait), f.Mode);
+            _ring[_ringN++ % RingSize] = box;
+            _lastQpc = qpc;
             _window.Enqueue(new WinFrame(_clock, f.Ms, f.GpuBusy, f.Latency));
             while (_window.Count > 0 && _window.Peek().X < _clock - WindowS) _window.Dequeue();
             _feed.Add((++_seq, _clock, f.Ms));
@@ -72,11 +97,11 @@ public sealed class FrameHub
         if (!_focused) _unfocusedAt = tick;
         if (tick - _unfocusedAt <= RefocusGraceMs) return; // in the background, or just back from it
 
-        TrackedFrame?.Invoke(f.Ms);
-        if (_median > 0 && f.Ms >= StutterMinMs && f.Ms >= StutterFactor * _median && tick - _lastStutterTick > 1000)
+        TrackedFrame?.Invoke(f.Ms, f.Mode);
+        if (_median > 0 && f.Ms >= StutterMinMs && f.Ms >= StutterFactor * _median && box.Qpc - _lastStutterQpc > Stopwatch.Frequency)
         {
-            _lastStutterTick = tick;
-            Stutter?.Invoke(f.Ms, f.GpuBusy, f.CpuBusy);
+            _lastStutterQpc = box.Qpc;
+            Stutter?.Invoke(box, _median);
         }
     }
 
@@ -114,6 +139,8 @@ public sealed class FrameHub
             if (pid == _pid) return;
             _pid = pid;
             _clock = 0;
+            _ringN = 0;
+            _lastQpc = 0;
             _window.Clear();
             _feed.Clear();
             _median = 0;
@@ -121,6 +148,27 @@ public sealed class FrameHub
     }
 
     public int TrackedPid { get { lock (_lock) return _pid; } }
+
+    /// <summary>Start time of the newest tracked frame (Stopwatch ticks), and whether it came from PresentMon itself.</summary>
+    public (long Qpc, bool Precise) Last { get { lock (_lock) return (_lastQpc, _precise); } }
+
+    /// <summary>The tracked frames that started between the two times (oldest first); empty if they have left the buffer.</summary>
+    public List<BoxFrame> Box(long fromQpc, long toQpc)
+    {
+        var list = new List<BoxFrame>(1024);
+        lock (_lock)
+        {
+            var first = Math.Max(0, _ringN - RingSize);
+            for (var i = _ringN - 1; i >= first; i--)
+            {
+                var b = _ring[i % RingSize];
+                if (b.Qpc < fromQpc) break;
+                if (b.Qpc <= toQpc) list.Add(b);
+            }
+        }
+        list.Reverse();
+        return list;
+    }
 
     public sealed record Stats(double? Fps, double? Low1, double? Low01, double? Frametime, double? GpuBusy, double? Latency, double? Pacing, int Frames);
 

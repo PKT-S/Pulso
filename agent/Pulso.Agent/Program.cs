@@ -2,6 +2,7 @@ using System.Net.WebSockets;
 using System.Text.Json;
 using Pulso.Agent;
 using Pulso.Agent.Frames;
+using Pulso.Agent.Games;
 using Pulso.Agent.Live;
 using Pulso.Agent.Net;
 using Pulso.Agent.Sensors;
@@ -34,10 +35,13 @@ builder.Services.AddSingleton<MemoryMonitor>();
 builder.Services.AddSingleton<DiskMonitor>();
 builder.Services.AddSingleton<FrameHub>();
 builder.Services.AddSingleton<SessionRecorder>();
+builder.Services.AddSingleton<GameCatalog>();
 builder.Services.AddSingleton<NetworkMonitor>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<NetworkMonitor>());
 builder.Services.AddSingleton<PresentMonReader>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<PresentMonReader>());
+builder.Services.AddSingleton<DpcMonitor>();
+builder.Services.AddSingleton<Experiment>();
 builder.Services.AddSingleton<LiveService>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<LiveService>());
 
@@ -89,16 +93,27 @@ app.MapGet("/api/status", (LiveService live, PresentMonReader pm) =>
 });
 
 app.MapGet("/api/sessions", (Db db) => db.Query("""
-    SELECT id, exe, game, start_ms, end_ms, fps, low1, low01, gpu_max, cpu_max, ping_avg, stutters, server, driver, game_ram_max, ram_max
-    FROM sessions WHERE end_ms IS NOT NULL ORDER BY start_ms
+    SELECT s.id, s.exe, COALESCE(g.name, s.game), s.start_ms, s.end_ms, s.fps, s.low1, s.low01, s.gpu_max, s.cpu_max, s.ping_avg, s.stutters,
+           s.server, s.driver, s.game_ram_max, s.ram_max, g.icon IS NOT NULL
+    FROM sessions s LEFT JOIN games g ON g.exe = lower(s.exe) WHERE s.end_ms IS NOT NULL ORDER BY s.start_ms
     """, r => new SessionSummary
 {
     Id = r.GetInt64(0), Exe = r.GetString(1), Name = r.GetString(2), Start = r.GetInt64(3),
     Minutes = Math.Round((r.GetInt64(4) - r.GetInt64(3)) / 60000.0, 1),
     Fps = Db.D(r, 5), Low = Db.D(r, 6), Low01 = Db.D(r, 7), GpuMax = Db.D(r, 8), CpuMax = Db.D(r, 9), Ping = Db.D(r, 10),
     Stutters = r.GetInt32(11), Server = r.IsDBNull(12) ? null : r.GetString(12), Driver = r.IsDBNull(13) ? null : r.GetString(13),
-    GameRamMax = Db.D(r, 14), RamMax = Db.D(r, 15),
+    GameRamMax = Db.D(r, 14), RamMax = Db.D(r, 15), Icon = r.GetBoolean(16),
 }));
+
+// A game's icon, as read from its exe when it was recorded (PNG, a one-image .ico or Steam's JPEG). Only bytes from the
+// games table are ever sent, under the type stored with them; the agent never decodes them.
+app.MapGet("/api/icons/{exe}", (string exe, GameCatalog games, HttpContext ctx) =>
+{
+    if (exe.Length is 0 or > 128 || exe.IndexOfAny(['/', '\\', ':']) >= 0) return Results.NotFound();
+    if (games.IconOf(exe) is not { } icon) return Results.NotFound();
+    ctx.Response.Headers.CacheControl = "private, max-age=3600";
+    return Results.Bytes(icon.Data, icon.Type);
+});
 
 app.MapGet("/api/sessions/{id:long}/series", (long id, Db db) =>
 {
@@ -124,10 +139,21 @@ app.MapGet("/api/sessions/{id:long}/series", (long id, Db db) =>
         dto.OtherParked.Add(row.Op is null ? null : Math.Round(row.Op.Value, 2));
         dto.GameCcd.Add(row.Gc is null ? null : Math.Round(row.Gc.Value, 2));
     }
-    dto.Events = db.Query("SELECT t, ms, cause, detail FROM events WHERE session_id=$id ORDER BY t",
-        r => new SeriesEvent { T = r.GetDouble(0), Ms = r.GetDouble(1), Cause = r.GetString(2), Detail = r.IsDBNull(3) ? "" : r.GetString(3) }, ("$id", id));
+    dto.Events = db.Query("""
+        SELECT rowid, t, ms, cause, detail, precise, cpu_busy, cpu_wait, gpu_busy, gpu_wait, mode, dpc_ms, dpc_driver, overlap, cond, box IS NOT NULL
+        FROM events WHERE session_id=$id ORDER BY t
+        """,
+        r => new SeriesEvent
+        {
+            Id = r.GetInt64(0), T = r.GetDouble(1), Ms = r.GetDouble(2), Cause = r.GetString(3), Detail = r.IsDBNull(4) ? "" : r.GetString(4),
+            Precise = r.IsDBNull(5) ? null : r.GetInt32(5) == 1, CpuBusy = Db.D(r, 6), CpuWait = Db.D(r, 7), GpuBusy = Db.D(r, 8), GpuWait = Db.D(r, 9),
+            Mode = r.IsDBNull(10) ? null : r.GetInt32(10), DpcMs = Db.D(r, 11), DpcDriver = r.IsDBNull(12) ? null : r.GetString(12),
+            Overlap = r.IsDBNull(13) ? null : r.GetInt32(13), Cond = r.IsDBNull(14) ? null : r.GetInt32(14), Box = r.GetBoolean(15),
+        }, ("$id", id));
     return dto.T.Count == 0 ? Results.NotFound() : Results.Ok(dto);
 });
+
+Api.MapStutters(app);
 
 // Opens the native widget (Pulso.Widget.exe, next to the agent) as the normal user: when the agent is elevated it is
 // started through explorer.exe, so it never inherits administrator. Nothing else can be launched; the custom header

@@ -467,7 +467,7 @@ public sealed class FullView : Grid
         // ---- title
         _title.Set(hasGame ? g.S("name") ?? "Juego" : "En vivo", hasGame ? TitleGrad : Palette.Brush(Palette.Text));
         if (!hasGame) _rec.Show("En espera", Palette.Muted, ripple: false);
-        else if (g.B("recording")) _rec.Show($"Grabando · {Ui.Duration((now - (g.N("sessionStart") ?? now)) / 60000)}", Palette.Neg);
+        else if (g.B("recording")) _rec.Show($"Grabando · {Ui.Duration((now - (g.N("sessionStart") ?? now)) / 60000)}" + (ExperimentText.Of(r) is { } ex ? $" · {ex}" : ""), Palette.Neg);
         else _rec.Show("Detectando…", Palette.Warn);
         var net = r.O("net");
         var server = net.S("server");

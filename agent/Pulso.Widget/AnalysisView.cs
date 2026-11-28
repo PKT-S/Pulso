@@ -1,75 +1,111 @@
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
+using System.Windows.Media.Animation;
 using System.Windows.Shapes;
 
 namespace Pulso.Widget;
 
 /// <summary>
-/// «Análisis», as on the dashboard (views/Analytics.tsx): the period's figures, hours per day, time per game, when you
-/// play, performance per session of one game, and every session (click one to open it).
+/// «Análisis»: what you played and how it ran, over a period and for every game or one.
+/// <list type="bullet">
+/// <item>While a game runs, the session in progress on top, live, against your average in that game.</item>
+/// <item>A row of games: choosing one filters the whole page to it.</item>
+/// <item>Four figures, each with its small chart: time played, sessions, average session, streak.</item>
+/// <item>Per game (or the chosen game's sheet) beside its performance per session; hours per day beside when you play.</item>
+/// <item>The sessions (of the bar clicked, if one is), each opening its own page.</item>
+/// </list>
+/// Everything moves rather than jumps when the period or the game changes: figures roll, bars and lines spring.
 /// </summary>
 public sealed class AnalysisView : Page
 {
+    private enum Metric { Low, Fps, Stutters, Temp }
+
     private int _days = 30;
-    private string? _picked;
-    private bool _low = true;
-    private DateTime? _day;
-    private bool _expanded;
+    private string? _game;                         // the game the page is filtered to
+    private Metric _metric = Metric.Low;
+    private (DateTime From, DateTime To)? _span;   // a bar of «Horas por día» clicked: only its sessions
+    private bool _expanded, _loaded;
     private History.Summary _sum = new();
 
     private readonly Seg<int> _range = new([(7, "7 d"), (30, "30 d"), (90, "90 d"), (180, "6 meses")], 30);
-    private readonly Seg<bool> _metric = new([(true, "1% low"), (false, "FPS medio")], true) { HorizontalAlignment = HorizontalAlignment.Right };
+    private readonly Seg<Metric> _metricSeg = new([(Metric.Low, "1% low"), (Metric.Fps, "FPS medio"), (Metric.Stutters, "Tirones/h"), (Metric.Temp, "Temperatura")], Metric.Low);
+    private readonly GameFilter _filter = new();
     private readonly Kpi _kTime = new("Tiempo jugado", Palette.Frames, Ui.Duration), _kCount = new("Sesiones", Palette.Gpu, v => Palette.Num(v, 0)),
-        _kAvg = new("Media por sesión", Palette.Cpu, Ui.Duration), _kLong = new("Sesión más larga", Palette.Muted, Ui.Duration),
-        _kStreak = new("Racha actual", Palette.Net, v => Palette.Num(v, 0));
-    private readonly SparkBars _spark = new();
-    private readonly CalendarHeat _cal = new();
+        _kAvg = new("Media por sesión", Palette.Cpu, Ui.Duration), _kStreak = new("Racha actual", Palette.Net, v => $"{Palette.Num(v, 0)} {(Math.Round(v) == 1 ? "día" : "días")}");
+    private readonly SparkBars _sTime = new(Palette.Frames), _sCount = new(Palette.Gpu), _sAvg = new(Palette.Cpu);
+    private readonly DayDots _sStreak = new(Palette.Net);
+    private readonly DayBars _bars = new();
     private readonly DayHourHeat _heat = new();
     private readonly TrendChart _trend = new();
-    private readonly Card _calCard, _rankCard, _heatCard, _trendCard, _sesCard;
-    private readonly StackPanel _rank = new();
-    private readonly TextBlock _trendNote = Label(""), _sesCount = Label(""), _foot = Label("");
+    private readonly Card _gameCard, _trendCard, _daysCard, _heatCard, _causeCard, _expCard, _sesCard, _empty;
+    private readonly Btn _expBtn;
+    private int _stutterGen;
+    private readonly Border _gameHost = new();
+    private readonly WrapPanel _daysLegend = Legend(), _trendLegend = Legend();
+    private readonly TextBlock _trendNote = Label("", 12.5), _sesCount = Label(""), _foot = Label("");
     private readonly StackPanel _sesHead = new() { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center };
     private readonly StackPanel _sesBody = new();
-    private readonly Grid _sesTitle = new() { Margin = new Thickness(0, 22, 0, 0) };
-    private readonly Card _empty;
-    private readonly Dictionary<string, Spring> _bars = [];
+    private readonly Grid _sesTitle = new() { Margin = new Thickness(0, 10, 0, 0) };
+    private readonly LiveSession _live;
+    private string? _gameShown;                     // what the game card shows (null: the list), to animate only on change
+    private readonly Dictionary<string, Spring> _bars0 = [];
 
     public AnalysisView(INav nav) : base(nav)
     {
         H1.Text = "Análisis";
         HeadRight.Children.Insert(0, _range);
-        _range.Changed += v => { _days = v; _day = null; _expanded = false; Refresh(true); };
-        _metric.Changed += v => { _low = v; Trend(true); };
+        _range.Changed += v => { _days = v; _span = null; _expanded = false; Refresh(true); };
+        _metricSeg.Changed += v => { _metric = v; Trend(true); };
+        _filter.Changed += id => SetGame(id);
+        _live = new LiveSession(nav.Live);
 
-        _calCard = NewCard(Palette.Frames, "Horas por día");
-        var legend = new StackPanel { Orientation = Orientation.Horizontal };
-        legend.Children.Add(Label("Menos", 12));
-        foreach (var p in CalendarHeat.Pieces) legend.Children.Add(new Rectangle { Width = 11, Height = 11, RadiusX = 2, RadiusY = 2, Fill = Palette.Brush(p.C), Margin = new Thickness(p.Max == 0 ? 6 : 3, 0, 0, 0), ToolTip = p.Label });
-        legend.Children.Add(new TextBlock { Text = "Más", FontSize = 12, Foreground = Palette.Brush(Palette.Muted), Margin = new Thickness(6, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center });
-        _calCard.MetaElement(legend);
-        var calBody = new StackPanel();
-        calBody.Children.Add(_cal);
-        calBody.Children.Add(Label("Últimos 6 meses; el periodo elegido va a todo color. Pulsa un día para ver sus sesiones.", 12.5));
-        _calCard.Body.Children.Add(calBody);
-        _cal.DayClicked += d => { _day = _day == d ? null : d; _expanded = false; _cal.Set(_sum.From, _day, false); Sessions(true); };
-
-        _rankCard = NewCard(Palette.Gpu, "Por juego");
-        _rankCard.Body.Children.Add(_rank);
-
-        _heatCard = NewCard(Palette.Cpu, "Cuándo juegas");
-        _heatCard.Body.Children.Add(_heat);
+        _gameCard = NewCard(Palette.Gpu, "Por juego");
+        _gameCard.Body.Children.Add(_gameHost);
 
         _trendCard = NewCard(Palette.Net, "Rendimiento");
-        _trendCard.MetaElement(_metric);
+        _trendCard.MetaElement(_metricSeg);
         var tb = new StackPanel();
         tb.Children.Add(_trend);
-        _trendNote.TextWrapping = TextWrapping.Wrap; _trendNote.Margin = new Thickness(0, 4, 0, 0); _trendNote.FontSize = 12.5;
+        tb.Children.Add(_trendLegend);
+        _trendNote.TextWrapping = TextWrapping.Wrap; _trendNote.Margin = new Thickness(0, 6, 0, 0);
         tb.Children.Add(_trendNote);
         _trendCard.Body.Children.Add(tb);
+        _trend.PointClicked += id => { if (History.ById(id) is { } s) Nav.Session(s); };
 
-        _kTime.Body.Children.Add(_spark);
+        _daysCard = NewCard(Palette.Frames, "Horas por día");
+        var db = new StackPanel();
+        db.Children.Add(_bars);
+        db.Children.Add(_daysLegend);
+        _daysCard.Body.Children.Add(db);
+        _bars.BucketClicked += (from, to) =>
+        {
+            _span = _span?.From == from ? null : (from, to);
+            _expanded = false;
+            _bars.Select(_span?.From);
+            Sessions(true);
+        };
+
+        _heatCard = NewCard(Palette.Cpu, "Cuándo juegas");
+        var hb = new StackPanel();
+        hb.Children.Add(_heat);
+        var heatLegend = Legend();
+        heatLegend.Children.Add(Label("Menos", 12));
+        foreach (var c in Draw.Heat) heatLegend.Children.Add(new Rectangle { Width = 11, Height = 11, RadiusX = 2, RadiusY = 2, Fill = Palette.Brush(c), Margin = new Thickness(c == Draw.Heat[0] ? 8 : 3, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center });
+        heatLegend.Children.Add(new TextBlock { Text = "Más", FontSize = 12, Foreground = Palette.Brush(Palette.Muted), Margin = new Thickness(8, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center });
+        hb.Children.Add(heatLegend);
+        _heatCard.Body.Children.Add(hb);
+
+        _causeCard = NewCard(Palette.Neg, "Causas de los tirones");
+        _expCard = NewCard(Palette.Warn, "Prueba de tirones");
+        _expBtn = new Btn("Empezar la prueba", ToggleExperiment, height: 28);
+        _expCard.MetaElement(_expBtn);
+
+        _kTime.Body.Children.Add(_sTime);
+        _kCount.Body.Children.Add(_sCount);
+        _kAvg.Body.Children.Add(_sAvg);
+        _kStreak.Body.Children.Add(_sStreak);
+        _sAvg.Tip = i => _sum.Sessions.ElementAtOrDefault(i) is { } s ? [$"{History.Game(s.Game).Name} · {Fmt.ShortDate(s.Start)}", $"`{Ui.Duration(s.Minutes)}`"] : [];
 
         _sesTitle.Children.Add(SectionTitle("Sesiones"));
         _sesHead.Children.Add(_sesCount);
@@ -85,11 +121,40 @@ public sealed class AnalysisView : Page
         _empty.Body.Children.Add(et);
     }
 
+    private static WrapPanel Legend() => new() { Margin = new Thickness(0, 10, 0, 0), MinHeight = 18 };
+
+
     /// <summary>Reads the history again (a session may have ended since) and redraws.</summary>
     public async void Reload()
     {
         if (!History.Loaded) Subline.Set("Cargando el historial…");
         if (!await History.Load()) { Subline.Set("No se pudo leer el historial: ¿está Pulso en marcha?"); return; }
+        // Test aid (with a demo): PULSO_WIDGET_GAME=<exe> and PULSO_WIDGET_METRIC=low|fps|stutters|temp open the page so.
+        if (Program.Demo && !_loaded)
+        {
+            if (Environment.GetEnvironmentVariable("PULSO_WIDGET_GAME") is { Length: > 0 } tg) { _game = tg; }
+            if (Enum.TryParse<Metric>(Environment.GetEnvironmentVariable("PULSO_WIDGET_METRIC"), true, out var tm)) { _metric = tm; _metricSeg.Pick(tm, false); }
+        }
+        if (_game is not null && !History.Games.ContainsKey(_game)) _game = null;
+        Refresh(true);
+    }
+
+    /// <summary>The live feed (only while this page is shown): the session in progress.</summary>
+    public void Live(Snapshot? s)
+    {
+        var was = _live.On;
+        var ended = _live.Update(s);
+        if (was != _live.On) Arrange();
+        if (_live.On && !was) Ui.Enter(_live, 0);
+        // the session just recorded: read the history again once the agent has written it
+        if (ended) _ = Task.Delay(2500).ContinueWith(_ => Dispatcher.Invoke(Reload));
+    }
+
+    private void SetGame(string? id)
+    {
+        if (id == _game) return;
+        _game = id; _span = null; _expanded = false;
+        _filter.Pick(id);
         Refresh(true);
     }
 
@@ -105,29 +170,213 @@ public sealed class AnalysisView : Page
         Body.Children.Clear();
         if (History.Loaded && History.Sessions.Count == 0)
         {
-            Page.Detach(_empty);
+            if (_live.On) { _live.Layout(_w >= 884); Detach(_live); _live.Margin = new Thickness(0, 0, 0, 12); Body.Children.Add(_live); }
+            Detach(_empty);
             Body.Children.Add(_empty);
             return;
         }
-        var kpiCols = _w >= 630 ? 5 : 2; // the dashboard's breakpoints, less its rail and margins (md 768 → 630 here)
-        Body.Children.Add(Columns(kpiCols, 12, [(_kTime, 1), (_kCount, 1), (_kAvg, 1), (_kLong, 1), (_kStreak, kpiCols == 2 ? 2 : 1)]));
+        var wide = _w >= 884;
+        if (_live.On)
+        {
+            _live.Layout(wide);
+            Detach(_live); _live.Margin = new Thickness(0, 0, 0, 16);
+            Body.Children.Add(_live);
+        }
+        Detach(_filter); _filter.Margin = new Thickness(0, 0, 0, 14);
+        Body.Children.Add(_filter);
+        var kpiCols = _w >= 630 ? 4 : 2;
+        Body.Children.Add(Columns(kpiCols, 12, [(_kTime, 1), (_kCount, 1), (_kAvg, 1), (_kStreak, 1)]));
         var g = new List<(UIElement, int)>();
-        if (_w >= 1140) { g.Add((_calCard, 7)); g.Add((_rankCard, 5)); } else { g.Add((_calCard, 12)); g.Add((_rankCard, 12)); }
-        if (_w >= 884) { g.Add((_heatCard, 6)); g.Add((_trendCard, 6)); } else { g.Add((_heatCard, 12)); g.Add((_trendCard, 12)); }
+        var half = wide ? 6 : 12;
+        g.Add((_gameCard, half)); g.Add((_trendCard, half));
+        g.Add((_daysCard, half)); g.Add((_heatCard, half));
+        g.Add((_causeCard, half)); g.Add((_expCard, half));
         var cards = Columns(12, 24, g);
         cards.Margin = new Thickness(-12, 12, -12, 0);
         Body.Children.Add(cards);
-        Page.Detach(_sesTitle); Body.Children.Add(_sesTitle);
-        Page.Detach(_sesCard); Body.Children.Add(_sesCard);
-        Page.Detach(_foot); Body.Children.Add(_foot);
-        EnterOnce(_kTime, _kCount, _kAvg, _kLong, _kStreak, _calCard, _rankCard, _heatCard, _trendCard, _sesCard);
+        Detach(_sesTitle); Body.Children.Add(_sesTitle);
+        Detach(_sesCard); Body.Children.Add(_sesCard);
+        Detach(_foot); Body.Children.Add(_foot);
+        EnterOnce(_filter, _kTime, _kCount, _kAvg, _kStreak, _gameCard, _trendCard, _daysCard, _heatCard, _causeCard, _expCard, _sesCard);
     }
 
     private void Refresh(bool animate)
     {
-        _sum = History.Summarize(_days);
+        var first = !_loaded;
+        _loaded = true;
+        _sum = History.Summarize(_days, _game);
         Arrange();
         if (History.Sessions.Count == 0) { Subline.Set("Todavía no hay sesiones grabadas."); return; }
+        var chips = _sum.PerGame.Select(p => p.Game).ToList();
+        if (_game is { } sel && chips.All(c => c.Id != sel)) chips.Add(History.Game(sel)); // chosen, though not played in this period
+        _filter.Set(chips, _game);
+        Subline.Set(Finding(), null, $"{_days}{_game}");
+
+        // ---- the four figures, rolling from what they showed
+        var roll = !first;
+        _kTime.Set(_sum.Total, roll);
+        var delta = _sum.PrevTotal is { } pt ? _sum.Total - pt : (double?)null;
+        _kTime.DeltaText = delta is { } dl ? $"{Ui.Signed(dl / 60, 1)} h vs {_days} días anteriores" : "sin periodo anterior que comparar";
+        _kTime.Delta.Foreground = Palette.Brush(delta is null ? Palette.Muted : delta >= 0 ? Palette.Pos : Palette.Neg);
+        var perDay = new double[_days]; var countDay = new double[_days];
+        foreach (var s in _sum.Sessions)
+        {
+            var i = (int)(s.Day - _sum.From).TotalDays;
+            if (i >= 0 && i < _days) { perDay[i] += s.Minutes; countDay[i]++; }
+        }
+        _sTime.Set(perDay, animate);
+        _kCount.Set(_sum.Sessions.Count, roll);
+        var dc = _sum.PrevCount is { } pc ? _sum.Sessions.Count - pc : (int?)null; // sessions vs the period before
+        _kCount.DeltaText = dc is { } dn ? $"{Ui.Signed(dn, 0)} vs {_days} días anteriores" : "sin periodo anterior que comparar";
+        _kCount.Delta.Foreground = Palette.Brush(dc is null or 0 ? Palette.Muted : dc > 0 ? Palette.Pos : Palette.Neg);
+        _sCount.Set(countDay, animate);
+        _sCount.Tip = i => { var day = _sum.From.AddDays(i); var n = _sum.Sessions.Count(s => s.Day == day); return [Fmt.LongDate(day), n > 0 ? $"`{n}` {Fmt.Plural(n, "sesión", "sesiones")}" : "Sin sesiones"]; };
+        _sTime.Tip = i => { var day = _sum.From.AddDays(i); return [Fmt.LongDate(day), perDay[i] > 0 ? $"`{Ui.Duration(perDay[i])}`" : "Sin jugar"]; };
+        _kAvg.Set(_sum.Sessions.Count > 0 ? _sum.Avg : null, roll);
+        _kAvg.DeltaText = _sum.Longest is { } lg ? $"la más larga, {Ui.Duration(lg.Minutes)} · {Fmt.ShortDate(lg.Start)}" : "—";
+        _sAvg.Set(_sum.Sessions.Select(s => s.Minutes).ToArray(), animate);
+        var streak = History.Streak(_game);
+        _kStreak.Set(streak, roll);
+        var best = History.BestStreak(_game);
+        _kStreak.DeltaText = best > 0 ? $"récord: {best} {Fmt.Plural(best, "día", "días")} seguidos" : "sin días jugados";
+        var days = History.DayMinutes(_game);
+        _sStreak.Set(Enumerable.Range(0, DayDots.N).Select(i => days.GetValueOrDefault(History.Today.AddDays(i - (DayDots.N - 1)))).ToArray(), animate);
+
+        GameCard(animate);
+        Trend(animate);
+
+        // ---- hours per day, when you play
+        _bars.Set(_sum.From, _days, _sum.Sessions, _span?.From, animate);
+        _daysCard.Title = _bars.Weeks ? "Horas por semana" : "Horas por día";
+        _daysCard.Meta = _sum.Total > 0 ? $"{Ui.Duration(_sum.Total)} en {_days} días" : "";
+        GameLegend(_daysLegend, _sum.Sessions.Select(s => s.Game).Distinct());
+        var peak = (d: 0, h: 0, m: -1.0);
+        for (var d = 0; d < 7; d++) for (var h = 0; h < 24; h++) if (_sum.DayHour[d, h] > peak.m) peak = (d, h, _sum.DayHour[d, h]);
+        _heatCard.Meta = peak.m > 0 ? $"Pico: {Fmt.WeekLong[peak.d]} de {peak.h:00}:00 a {(peak.h + 1) % 24:00}:00" : "";
+        _heat.Set(_sum.DayHour, _days, animate);
+        StutterCards();
+        Sessions(animate);
+    }
+
+    // ------------------------------------------------------------------ causes and the experiment
+    private static readonly string[] CondName = ["Todo normal", "Sensores de Pulso en pausa", "Apps en el CCD sin V-Cache", "Las dos cosas"];
+
+    private static Color CauseColor(string c) => c switch
+    {
+        "Driver" => Palette.Disk,
+        "Pico de CPU" => Palette.Cpu,
+        "Pico de GPU" => Palette.Gpu,
+        "Pico de ping" => Palette.Net,
+        "Segundo plano" or "Cambio de presentación" or "Espera al presentar" => Palette.Warn,
+        _ => Palette.Muted,
+    };
+
+    /// <summary>Both cards ask the agent (they are not in the history): drawn when the answers arrive.</summary>
+    private async void StutterCards()
+    {
+        var gen = ++_stutterGen;
+        var causesT = History.CausesFor(_days, _game);
+        var expT = History.Experiment();
+        var causes = await causesT;
+        var exp = await expT;
+        if (gen != _stutterGen) return;
+        CausesCard(causes);
+        ExperimentCard(exp);
+    }
+
+    private void CausesCard(PeriodCauses? c)
+    {
+        var rows = new StackPanel();
+        var list = c?.Causes ?? [];
+        var total = list.Sum(x => x.N);
+        // four rows, like the experiment beside it: the three commonest and the rest together
+        var shown = list.Take(list.Count > 4 ? 3 : 4).ToList();
+        if (list.Count > 4) shown.Add(("Otras", list.Skip(3).Sum(x => x.N)));
+        var max = shown.Select(x => x.N).DefaultIfEmpty(1).Max();
+        var k = 0;
+        foreach (var (cause, n) in shown)
+            rows.Children.Add(SessionView.CauseRow(cause, $"{n} · {Palette.Num(100.0 * n / Math.Max(1, total), 0)} %", (double)n / Math.Max(1, max), double.NaN, CauseColor(cause), k++ * 0.05,
+                [cause, $"`{n}` {Fmt.Plural(n, "tirón", "tirones")}", $"`{Palette.Num(100.0 * n / Math.Max(1, total), 0)} %` de los analizados"]));
+        for (; k < 4; k++) rows.Children.Add(SessionView.CauseRow(k == 0 ? "Sin tirones analizados todavía" : "—", "", 0, double.NaN, Palette.Muted, 0, ["Juega una partida: cada tirón se analiza con su hora exacta."]));
+        var foot = new List<string>();
+        if (c?.Drivers.FirstOrDefault() is { Name: not null } d && c.Drivers.Count > 0)
+            foot.Add($"El driver con más tiempo en la CPU: {DriverNames.Describe(d.Name)}, {Palette.Num(d.MsPerMin, 1)} ms por minuto (la más larga, {Palette.Num(d.MaxMs, 2)} ms).");
+        if (c is { Older: > 0 }) foot.Add($"{c.Older} {Fmt.Plural(c.Older, "tirón", "tirones")} de antes del análisis al detalle no cuentan aquí.");
+        _causeCard.Meta = total > 0 ? $"{total} analizados" : "";
+        CardBody(_causeCard, rows, string.Join(" ", foot));
+    }
+
+    private void ExperimentCard(ExperimentData? e)
+    {
+        _expBtn.Text.Text = e?.On == true ? "Parar la prueba" : "Empezar la prueba";
+        // the minutes and stutters of each condition, for the game chosen or all of them
+        var mins = new double[4]; var n = new int[4];
+        foreach (var g in e?.Games ?? [])
+        {
+            if (_game is not null && g.Exe != _game) continue;
+            foreach (var (cond, m, s) in g.Conds) if (cond is >= 0 and < 4) { mins[cond] += m; n[cond] += s; }
+        }
+        double Rate(int i) => mins[i] > 0 ? n[i] / mins[i] : 0;
+        var max = Enumerable.Range(0, 4).Select(Rate).DefaultIfEmpty(0).Max();
+        var rows = new StackPanel();
+        for (var i = 0; i < 4; i++)
+        {
+            var ii = i;
+            rows.Children.Add(SessionView.CauseRow(CondName[i] + (e?.Condition == i ? " · ahora" : ""),
+                mins[i] > 0 ? $"{Palette.Num(Rate(i), 2)}/min · {Palette.Num(mins[i], 0)} min" : "sin datos",
+                max > 0 ? Rate(i) / max : 0, double.NaN, e?.Condition == i ? Palette.Warn : Palette.Soft, i * 0.05,
+                [CondName[ii], $"`{n[ii]}` tirones en `{Palette.Num(mins[ii], 0)} min`", mins[ii] > 0 ? $"`{Palette.Num(Rate(ii), 2)}` por minuto" : "Sin datos todavía"]));
+        }
+        string foot;
+        if (mins.Sum() < 1)
+            foot = e?.On == true
+                ? "En marcha: en tu próxima partida Pulso alternará cada 5 minutos estas cuatro situaciones, en orden aleatorio. Con unas horas se verá si sus sensores o esas apps causan tirones."
+                : "Durante tus partidas, Pulso alterna cada 5 minutos: todo normal, sus sensores en pausa, Chrome, Edge, Firefox, Spotify, Discord y Steam en el CCD sin V-Cache, y las dos cosas. Así se ve qué causa tirones.";
+        else foot = $"{Effect("Pausar los sensores de Pulso", mins[1] + mins[3], n[1] + n[3], mins[0] + mins[2], n[0] + n[2])} {Effect("Mover las apps al otro CCD", mins[2] + mins[3], n[2] + n[3], mins[0] + mins[1], n[0] + n[1])}";
+        _expCard.Meta = "";
+        CardBody(_expCard, rows, foot);
+    }
+
+    /// <summary>"Pausar los sensores: −24 % tirones (seguro)" from the rates with and without, with a 95 % interval.</summary>
+    private static string Effect(string what, double minOn, int nOn, double minOff, int nOff)
+    {
+        if (minOn < 15 || minOff < 15) return $"{what}: faltan datos ({Palette.Num(Math.Min(minOn, minOff), 0)} de 15 min).";
+        if (nOn == 0 || nOff == 0) return $"{what}: muy pocos tirones para comparar.";
+        var ratio = nOn / minOn / (nOff / minOff);
+        var se = Math.Sqrt(1.0 / nOn + 1.0 / nOff);
+        double lo = ratio * Math.Exp(-1.96 * se), hi = ratio * Math.Exp(1.96 * se);
+        var pct = (ratio - 1) * 100;
+        if (lo > 1) return $"{what}: {Palette.Num(pct, 0)} % más tirones, una diferencia real.";
+        if (hi < 1) return $"{what}: {Palette.Num(-pct, 0)} % menos tirones, una diferencia real.";
+        return $"{what}: sin diferencia clara ({Ui.Signed(pct, 0)} %, podría ser azar).";
+    }
+
+    private static void CardBody(Card card, StackPanel rows, string foot)
+    {
+        var st = new StackPanel();
+        st.Children.Add(rows);
+        if (foot != "") { var f = Label(foot, 13); f.TextWrapping = TextWrapping.Wrap; f.Margin = new Thickness(0, 6, 0, 0); st.Children.Add(f); }
+        card.Body.Children.Clear();
+        card.Body.Children.Add(st);
+    }
+
+    private async void ToggleExperiment()
+    {
+        var on = _expBtn.Text.Text.StartsWith("Empezar", StringComparison.Ordinal);
+        _expBtn.Text.Text = on ? "Parar la prueba" : "Empezar la prueba";
+        if (!await History.SetExperiment(on)) Subline.Set("No se pudo cambiar la prueba: ¿está Pulso en marcha?");
+        StutterCards();
+    }
+
+    private string Finding()
+    {
+        if (_game is { } id)
+        {
+            var g = History.Game(id);
+            if (_sum.Sessions.Count == 0) return $"No jugaste a {g.Name} en los últimos {_days} días.";
+            var low = Mean(_sum.Sessions.Select(s => s.Low));
+            return $"{g.Name}: {Ui.Duration(_sum.Total)} en {_sum.Sessions.Count} {Fmt.Plural(_sum.Sessions.Count, "sesión", "sesiones")}" + (low is { } l ? $", 1% low medio de {Palette.Num(l, 0)} FPS." : ".");
+        }
         var top = _sum.PerGame.FirstOrDefault();
         var finding = top is not null ? $"{top.Game.Name} se llevó el {Palette.Num(top.Share * 100, 0)} % de tus {Ui.Duration(_sum.Total)}." : $"No jugaste en los últimos {_days} días.";
         if (History.DriverDay is { } dd)
@@ -136,90 +385,214 @@ public sealed class AnalysisView : Page
                 .OrderByDescending(x => Math.Abs(x.e!.Change)).FirstOrDefault();
             if (moved.e is { } me) finding += $" Desde el driver del {Fmt.ShortDate(dd)}, el 1% low de {moved.gm.Name} {(me.Change > 0 ? "sube" : "baja")} un {Palette.Num(Math.Abs(me.Change) * 100, 0)} %.";
         }
-        Subline.Set(finding, null, _days.ToString());
-
-        // figures
-        _kTime.Set(_sum.Total);
-        var delta = _sum.PrevTotal is { } pt ? _sum.Total - pt : (double?)null;
-        _kTime.DeltaText = delta is { } dl ? $"{Ui.Signed(dl / 60, 1)} h vs {_days} días anteriores" : "—";
-        _kTime.Delta.Foreground = Palette.Brush(delta is null ? Palette.Muted : delta >= 0 ? Palette.Pos : Palette.Neg);
-        var vals = new List<double>();
-        for (var d = _sum.From; d <= History.Today; d = d.AddDays(1)) vals.Add(History.MinutesByDay.GetValueOrDefault(d));
-        _spark.Set(vals.ToArray(), animate);
-        _kCount.Set(_sum.Sessions.Count); _kCount.DeltaText = $"en {_days} días";
-        _kAvg.Set(_sum.Avg); _kAvg.DeltaText = "por sesión";
-        _kLong.Set(_sum.Longest?.Minutes); _kLong.DeltaText = _sum.Longest is { } lg ? $"{History.Game(lg.Game).Name} · {Fmt.ShortDate(lg.Start)}" : "—";
-        var streak = History.Streak();
-        _kStreak.Set(streak); _kStreak.DeltaText = streak == 1 ? "día seguido jugando" : "días seguidos jugando";
-
-        _cal.Set(_sum.From, _day, animate);
-        Rank(animate);
-        var peak = (d: 0, h: 0, m: -1.0);
-        for (var d = 0; d < 7; d++) for (var h = 0; h < 24; h++) if (_sum.DayHour[d, h] > peak.m) peak = (d, h, _sum.DayHour[d, h]);
-        _heatCard.Meta = peak.m > 0 ? $"Pico: {Fmt.WeekLong[peak.d]} de {peak.h:00}:00 a {(peak.h + 1) % 24:00}:00" : "";
-        _heat.Set(_sum.DayHour, _days, animate);
-        Trend(animate);
-        Sessions(animate);
+        return finding;
     }
 
-    private string? GameShown => _picked is not null && _sum.PerGame.Any(g => g.Game.Id == _picked) ? _picked : _sum.PerGame.FirstOrDefault()?.Game.Id;
-
-    private void Rank(bool animate)
+    private static double? Mean(IEnumerable<double?> xs)
     {
-        _rankCard.Meta = $"{_sum.PerGame.Count} {Fmt.Plural(_sum.PerGame.Count, "juego", "juegos")} · {Ui.Duration(_sum.Total)}";
-        _rank.Children.Clear();
+        var v = xs.Where(x => x is not null).Select(x => x!.Value).ToList();
+        return v.Count > 0 ? v.Average() : null;
+    }
+
+    // ------------------------------------------------------------------ per game / the game's sheet
+    private void GameCard(bool animate)
+    {
+        var changed = _gameShown != (_game ?? "") || !animate;
+        _gameShown = _game ?? "";
+        if (_game is { } id)
+        {
+            _gameCard.Title = "Ficha del juego";
+            _gameCard.Meta = $"últimos {_days} días";
+            Swap(Sheet(History.Game(id)), changed && animate);
+        }
+        else
+        {
+            _gameCard.Title = "Por juego";
+            _gameCard.Meta = $"{_sum.PerGame.Count} {Fmt.Plural(_sum.PerGame.Count, "juego", "juegos")} · {Ui.Duration(_sum.Total)}";
+            Swap(Ranking(animate), changed && animate);
+        }
+    }
+
+    /// <summary>Puts the card's new content in, rising and fading in when it is another view (list ↔ sheet).</summary>
+    private void Swap(FrameworkElement content, bool animate)
+    {
+        _gameHost.Child = content;
+        if (!animate) return;
+        var tt = new TranslateTransform(0, 14);
+        content.RenderTransform = tt; content.Opacity = 0;
+        var d = new Duration(TimeSpan.FromSeconds(0.45));
+        var o = Motion.Rate(new DoubleAnimation(0, 1, d) { EasingFunction = Motion.Spring, FillBehavior = FillBehavior.Stop });
+        o.Completed += (_, _) => { content.Opacity = 1; content.RenderTransform = null; };
+        content.BeginAnimation(OpacityProperty, o);
+        tt.BeginAnimation(TranslateTransform.YProperty, Motion.Rate(new DoubleAnimation(14, 0, d) { EasingFunction = Motion.Spring }));
+    }
+
+    private StackPanel Ranking(bool animate)
+    {
+        var list = new StackPanel();
         var max = _sum.PerGame.FirstOrDefault()?.Minutes ?? 1;
-        var shown = GameShown;
         foreach (var g in _sum.PerGame)
         {
-            var active = g.Game.Id == shown;
             var c = g.Game.Color;
-            var row = new Border { CornerRadius = new CornerRadius(8), Padding = new Thickness(10, 8, 10, 8), Margin = new Thickness(-10, 0, -10, 0), Background = active ? Palette.Brush(c, 0.09) : Brushes.Transparent };
+            var rows = _sum.Sessions.Where(s => s.Game == g.Game.Id).ToList();
+            var fps = Mean(rows.Select(s => s.Fps));
+            var row = new Border { CornerRadius = new CornerRadius(10), Padding = new Thickness(10, 9, 10, 9), Margin = new Thickness(-10, 0, -10, 2), Background = Brushes.Transparent };
+            var wash = new Border { CornerRadius = new CornerRadius(10), Background = Palette.Brush(c, 0.08), IsHitTestVisible = false };
+            var grid = new Grid();
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            var chip = new GameChip(g.Game, 36) { Margin = new Thickness(0, 0, 12, 0) };
+            grid.Children.Add(chip);
+            var mid = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+            mid.Children.Add(Ui.Text(14.5, Palette.Text, Palette.SansMedium, g.Game.Name));
+            mid.Children.Add(Ui.Text(12, Palette.Muted, null, $"{g.Count} {Fmt.Plural(g.Count, "sesión", "sesiones")}" + (fps is { } f ? $" · {Palette.Num(f, 0)} FPS de media" : "")));
+            Grid.SetColumn(mid, 1); grid.Children.Add(mid);
+            var right = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(12, 0, 0, 0) };
+            right.Children.Add(new TextBlock { Text = Ui.Duration(g.Minutes), FontFamily = Palette.Mono, FontSize = 13.5, Foreground = Palette.Brush(Palette.Text), HorizontalAlignment = HorizontalAlignment.Right });
+            right.Children.Add(new TextBlock { Text = $"{Palette.Num(g.Share * 100, 0)} %", FontFamily = Palette.Mono, FontSize = 12, Foreground = Palette.Brush(Palette.Muted), HorizontalAlignment = HorizontalAlignment.Right });
+            Grid.SetColumn(right, 2); grid.Children.Add(right);
             var st = new StackPanel();
-            var line = new DockPanel();
-            var chip = new GameChip(g.Game); DockPanel.SetDock(chip, Dock.Left); line.Children.Add(chip);
-            var share = new TextBlock { Text = $"{Palette.Num(g.Share * 100, 0)} %", Width = 44, TextAlignment = TextAlignment.Right, FontFamily = Palette.Mono, FontSize = 12.5, Foreground = Palette.Brush(Palette.Muted), VerticalAlignment = VerticalAlignment.Center };
-            DockPanel.SetDock(share, Dock.Right); line.Children.Add(share);
-            var dur = new TextBlock { Text = Ui.Duration(g.Minutes), FontFamily = Palette.Mono, FontSize = 13.5, Foreground = Palette.Brush(Palette.Text), VerticalAlignment = VerticalAlignment.Center };
-            DockPanel.SetDock(dur, Dock.Right); line.Children.Add(dur);
-            var name = Ui.Text(14, active ? Palette.Text : Palette.Soft, null, g.Game.Name);
-            name.Margin = new Thickness(12, 0, 8, 0);
-            if (active) name.FontWeight = FontWeights.SemiBold;
-            line.Children.Add(name);
-            st.Children.Add(line);
-            var track = new Grid { Height = 6, Margin = new Thickness(36, 7, 0, 0) };
+            st.Children.Add(grid);
+            var track = new Grid { Height = 6, Margin = new Thickness(48, 8, 0, 0) };
             track.Children.Add(new Border { CornerRadius = new CornerRadius(3), Background = Palette.Brush(Draw.Cell0) });
-            var fillBrush = new LinearGradientBrush(Palette.A(c, 0.35), c, 0);
-            var fill = new Border { CornerRadius = new CornerRadius(3), Background = fillBrush, HorizontalAlignment = HorizontalAlignment.Left, Opacity = active ? 1 : 0.55, Width = 0 };
+            var fill = new Border { CornerRadius = new CornerRadius(3), Background = Palette.Frozen(new LinearGradientBrush(Palette.A(c, 0.35), c, 0)), HorizontalAlignment = HorizontalAlignment.Left, Width = 0 };
             track.Children.Add(fill);
             st.Children.Add(track);
-            row.Child = st;
+            var layers = new Grid();
+            layers.Children.Add(wash); layers.Children.Add(st);
+            row.Child = layers;
+            Press.Hover(row, wash);
             var id = g.Game.Id;
             var target = g.Minutes / max;
+            // the bar springs from where it was to its new length (from zero the first time)
             track.SizeChanged += (_, e) =>
             {
-                if (!_bars.TryGetValue(id, out var sp)) _bars[id] = sp = new Spring(140, 22, 0.001, v => { });
-                var sp2 = new Spring(140, 22, 0.001, v => fill.Width = Math.Max(0, v * e.NewSize.Width));
-                sp2.Jump(animate ? sp.Value : target);
-                sp2.To(target);
-                _bars[id] = sp2;
+                var from = _bars0.TryGetValue(id, out var old) ? old.Value : 0;
+                var sp = new Spring(140, 22, 0.001, v => fill.Width = Math.Max(0, v * e.NewSize.Width));
+                sp.Jump(animate ? from : target);
+                sp.To(target);
+                _bars0[id] = sp;
             };
-            Press.Click(row, () => { _picked = id; Rank(false); Trend(true); });
-            if (!active) { row.MouseEnter += (_, _) => row.Background = Palette.Brush(c, 0.05); row.MouseLeave += (_, _) => row.Background = Brushes.Transparent; }
-            _rank.Children.Add(row);
+            Press.Click(row, () => SetGame(id));
+            list.Children.Add(row);
         }
-        if (_sum.PerGame.Count == 0) _rank.Children.Add(Label("No jugaste en este periodo."));
+        if (_sum.PerGame.Count == 0) list.Children.Add(Label("No jugaste en este periodo."));
+        else list.Children.Add(new TextBlock { Text = "Pulsa un juego para ver su ficha y filtrar la página.", FontSize = 12, Foreground = Palette.Brush(Palette.Muted), Margin = new Thickness(0, 8, 0, 0) });
+        return list;
     }
 
+    private StackPanel Sheet(GameInfo g)
+    {
+        var rows = _sum.Sessions;
+        var share = _sum.PerGame.FirstOrDefault(p => p.Game.Id == g.Id)?.Share ?? 0;
+        var st = new StackPanel();
+        var head = new Grid { Margin = new Thickness(0, 2, 0, 16) };
+        head.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        head.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        head.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        head.Children.Add(new GameChip(g, 60) { Margin = new Thickness(0, 0, 16, 0) });
+        var names = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+        names.Children.Add(new TextBlock { Text = g.Name, FontSize = 21, FontFamily = Palette.Sans, FontWeight = FontWeights.Bold, Foreground = GradText(g.Color), TextTrimming = TextTrimming.CharacterEllipsis });
+        names.Children.Add(Ui.Text(12.5, Palette.Soft, null, rows.Count == 0 ? "Sin sesiones en este periodo"
+            : $"{Ui.Duration(_sum.Total)} en {rows.Count} {Fmt.Plural(rows.Count, "sesión", "sesiones")} · {Palette.Num(share * 100, 0)} % de tu tiempo"));
+        Grid.SetColumn(names, 1); head.Children.Add(names);
+        var all = new Btn("Todos", () => SetGame(null), icon: Icons.Stroke(Icons.Close, Palette.Text, 10), height: 30) { Margin = new Thickness(12, 0, 0, 0) };
+        Grid.SetColumn(all, 2); head.Children.Add(all);
+        st.Children.Add(head);
+
+        // six figures, three by two, every cell the same size
+        var fig = new Grid();
+        for (var i = 0; i < 3; i++) fig.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        fig.RowDefinitions.Add(new RowDefinition()); fig.RowDefinitions.Add(new RowDefinition());
+        var minutes = rows.Sum(s => s.Minutes);
+        var items = new (string Label, double? V, string Unit, int Dec, Color Tone)[]
+        {
+            ("FPS medio", Mean(rows.Select(s => s.Fps)), "FPS", 0, Palette.Frames),
+            ("1% low", Mean(rows.Select(s => s.Low)), "FPS", 0, Palette.Frames),
+            ("Tirones por hora", minutes > 0 ? rows.Sum(s => s.Stutters) / (minutes / 60) : null, "/h", 1, Palette.Neg),
+            ("GPU máx.", Mean(rows.Select(s => s.GpuMax)), "°C", 0, Palette.Gpu),
+            ("CPU máx.", Mean(rows.Select(s => s.CpuMax)), "°C", 0, Palette.Cpu),
+            ("Ping", Mean(rows.Select(s => s.Ping)), "ms", 0, Palette.Net),
+        };
+        for (var i = 0; i < items.Length; i++)
+        {
+            var (label, v, unit, dec, tone) = items[i];
+            var cell = new Border { CornerRadius = new CornerRadius(10), Background = Palette.Brush(Palette.Hex("#15151b")), BorderBrush = Palette.Brush(Palette.Hex("#22222a")), BorderThickness = new Thickness(1), Padding = new Thickness(12, 9, 12, 10), Margin = new Thickness(i % 3 == 0 ? 0 : 5, i < 3 ? 0 : 5, i % 3 == 2 ? 0 : 5, i < 3 ? 5 : 0) };
+            var cs = new StackPanel();
+            var lh = new StackPanel { Orientation = Orientation.Horizontal };
+            lh.Children.Add(new Rectangle { Width = 6, Height = 6, RadiusX = 2, RadiusY = 2, Fill = Palette.Brush(tone), Margin = new Thickness(0, 0, 7, 0), VerticalAlignment = VerticalAlignment.Center });
+            lh.Children.Add(Ui.Text(12, Palette.Muted, null, label));
+            cs.Children.Add(lh);
+            var val = new TextBlock { FontSize = 22, FontFamily = Palette.MonoMedium, Foreground = Palette.Brush(Palette.Text), Margin = new Thickness(0, 3, 0, 0) };
+            var line = new StackPanel { Orientation = Orientation.Horizontal };
+            line.Children.Add(val);
+            if (v is not null) line.Children.Add(new TextBlock { Text = " " + unit, FontSize = 12, FontFamily = Palette.Mono, Foreground = Palette.Brush(Palette.Muted), VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(0, 0, 0, 4) });
+            cs.Children.Add(line);
+            new Counter(x => Palette.Num(x, dec), t => val.Text = t).Set(v);
+            cell.Child = cs;
+            Grid.SetColumn(cell, i % 3); Grid.SetRow(cell, i / 3);
+            fig.Children.Add(cell);
+        }
+        st.Children.Add(fig);
+
+        // the best session (highest 1% low), to open
+        if (rows.Where(s => s.Low is not null).MaxBy(s => s.Low) is { } bestS)
+        {
+            var left = Ui.Text(13, Palette.Soft, null, "Mejor sesión");
+            var right = new TextBlock { FontSize = 13, VerticalAlignment = VerticalAlignment.Center, Foreground = Palette.Brush(Palette.Soft) };
+            right.Inlines.Add(new System.Windows.Documents.Run($"{Fmt.LongDate(bestS.Start)} · 1% low "));
+            right.Inlines.Add(new System.Windows.Documents.Run($"{Palette.Num(bestS.Low, 0)} FPS") { FontFamily = Palette.Mono, Foreground = Palette.Brush(Palette.Text) });
+            right.Inlines.Add(new System.Windows.Documents.Run("  ›") { Foreground = Palette.Brush(Palette.Muted) });
+            var lineRow = Line(left, right, 40);
+            lineRow.Margin = new Thickness(0, 14, 0, -6);
+            var wash = new Border { CornerRadius = new CornerRadius(8), Background = Palette.Brush(g.Color, 0.08), Margin = new Thickness(-8, 2, -8, 2), IsHitTestVisible = false };
+            Grid.SetColumnSpan(wash, 2); lineRow.Children.Insert(0, wash);
+            Press.Hover(lineRow, wash);
+            Press.Click(lineRow, () => Nav.Session(bestS));
+            st.Children.Add(lineRow);
+        }
+        return st;
+    }
+
+    // ------------------------------------------------------------------ performance
     private void Trend(bool animate)
     {
-        var game = GameShown;
-        _trendCard.Title = $"Rendimiento · {(game is null ? "—" : History.Game(game).Name)}";
-        var rows = _sum.Sessions.Where(s => s.Game == game && (_low ? s.Low : s.Fps) is not null).Select(s => (s.Start, (_low ? s.Low : s.Fps)!.Value)).ToList();
-        _trend.Set(rows, _sum.From, game is null ? Palette.Frames : History.Game(game).Color, History.DriverDay, animate);
-        var eff = game is null ? null : History.DriverEffect(game, _low);
+        var lines = new List<TrendChart.Line>();
+        string unit;
+        TrendChart.Line Per(GameInfo g, Func<SessionRow, double?> f) =>
+            new(g.Name, g.Color, _sum.Sessions.Where(s => s.Game == g.Id && f(s) is not null).Select(s => new TrendChart.Pt(s.Start, f(s)!.Value, s.Id)).ToList());
+        // in the games' own order (their colours), as every legend of the page
+        var played = _sum.Sessions.Select(s => s.Game).ToHashSet();
+        var games = _game is { } id ? new List<GameInfo> { History.Game(id) } : History.Games.Values.Where(g => played.Contains(g.Id)).ToList();
+        switch (_metric)
+        {
+            case Metric.Temp:
+                unit = "°C";
+                lines.Add(new("GPU", Palette.Gpu, _sum.Sessions.Where(s => s.GpuMax is not null).Select(s => new TrendChart.Pt(s.Start, s.GpuMax!.Value, s.Id)).ToList()));
+                lines.Add(new("CPU", Palette.Cpu, _sum.Sessions.Where(s => s.CpuMax is not null).Select(s => new TrendChart.Pt(s.Start, s.CpuMax!.Value, s.Id)).ToList()));
+                break;
+            case Metric.Stutters:
+                unit = "tirones/h";
+                lines.AddRange(games.Select(g => Per(g, s => s.Minutes > 0 ? s.StuttersPerHour : null)));
+                break;
+            default:
+                unit = "FPS";
+                lines.AddRange(games.Select(g => Per(g, s => _metric == Metric.Low ? s.Low : s.Fps)));
+                break;
+        }
+        lines = lines.Where(l => l.Pts.Count > 0).ToList();
+        // the axis starts at the period's first session (a week at least), so a few recent sessions are not squeezed
+        // into the right edge of an empty month
+        var first = lines.SelectMany(l => l.Pts).Select(p => p.At.Date).DefaultIfEmpty(_sum.From).Min();
+        var axisFrom = first > _sum.From ? (first < History.Today.AddDays(-6) ? first : History.Today.AddDays(-6)) : _sum.From;
+        if (axisFrom < _sum.From) axisFrom = _sum.From;
+        _trend.Set(lines, axisFrom, unit, _metric == Metric.Stutters, History.DriverDay, animate);
+        _trendLegend.Children.Clear();
+        foreach (var l in lines) _trendLegend.Children.Add(Swatch(l.C, l.Name, line: true));
         _trendNote.Inlines.Clear();
-        if (eff is { } e)
+        var low = _metric != Metric.Fps;
+        if (_game is { } gid && _metric is Metric.Low or Metric.Fps && History.DriverEffect(gid, low) is { } e)
         {
             _trendNote.Inlines.Add(new System.Windows.Documents.Run($"Antes del driver {Palette.Num(e.Before, 0)} FPS, después {Palette.Num(e.After, 0)} FPS · "));
             _trendNote.Inlines.Add(new System.Windows.Documents.Run($"{Ui.Signed(e.Change * 100, 1)} %")
@@ -228,18 +601,39 @@ public sealed class AnalysisView : Page
                 Foreground = Palette.Brush(e.Change > 0.005 ? Palette.Pos : e.Change < -0.005 ? Palette.Neg : Palette.Muted),
             });
         }
-        else _trendNote.Text = History.DriverDay is not null
-            ? "Pocas sesiones de este juego para comparar antes y después del driver."
-            : "Sin cambio de driver en el historial: cuando actualices el de NVIDIA, aquí verás si mejoró.";
+        else _trendNote.Text = _metric switch
+        {
+            Metric.Temp => "La temperatura más alta de cada sesión. Pulsa un punto para abrir la sesión.",
+            Metric.Stutters => "Tirones por hora de juego en cada sesión: cuanto más bajo, más estable. Pulsa un punto para abrirla.",
+            _ => "Cada punto es una sesión. Pulsa uno para abrirla.",
+        };
     }
 
+    private static FrameworkElement Swatch(Color c, string name, bool line = false)
+    {
+        var p = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 16, 4) };
+        p.Children.Add(line
+            ? new Rectangle { Width = 14, Height = 3, RadiusX = 1.5, RadiusY = 1.5, Fill = Palette.Brush(c), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 7, 0) }
+            : new Rectangle { Width = 10, Height = 10, RadiusX = 2.5, RadiusY = 2.5, Fill = Palette.Brush(c), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 7, 0) });
+        p.Children.Add(Ui.Text(12, Palette.Soft, null, name));
+        return p;
+    }
+
+    private static void GameLegend(WrapPanel legend, IEnumerable<string> games)
+    {
+        legend.Children.Clear();
+        foreach (var id in History.Games.Keys.Where(games.Contains)) legend.Children.Add(Swatch(History.Game(id).Color, History.Game(id).Name));
+    }
+
+    // ------------------------------------------------------------------ sessions
     private void Sessions(bool animate)
     {
-        var rows = _sum.Sessions.Where(s => _day is null || s.Day == _day).Reverse().ToList();
+        var rows = _sum.Sessions.Where(s => _span is not { } sp || (s.Start >= sp.From && s.Start < sp.To)).Reverse().ToList();
         _sesHead.Children.Clear();
-        if (_day is { } d)
+        if (_span is { } d)
         {
-            var chip = new Btn($"{Fmt.LongDate(d)}  ×", () => { _day = null; _cal.Set(_sum.From, null, false); Sessions(true); }, height: 28) { Margin = new Thickness(0, 0, 12, 0) };
+            var label = (d.To - d.From).TotalDays > 1 ? $"Semana del {Fmt.ShortDate(d.From)}" : Fmt.LongDate(d.From);
+            var chip = new Btn(label, () => { _span = null; _bars.Select(null); Sessions(true); }, icon: Icons.Stroke(Icons.Close, Palette.Text, 10), height: 28) { Margin = new Thickness(0, 0, 12, 0) };
             _sesHead.Children.Add(chip);
         }
         _sesCount.Text = $"{rows.Count} {Fmt.Plural(rows.Count, "sesión", "sesiones")}";
@@ -251,5 +645,189 @@ public sealed class AnalysisView : Page
         if (rows.Count > 8)
             _sesBody.Children.Add(new Btn(_expanded ? "Ver menos" : $"Ver las {rows.Count} sesiones", () => { _expanded = !_expanded; Sessions(false); }) { Margin = new Thickness(12, 8, 0, 8) });
         _foot.Text = $"Historial de {History.Sessions.Count} {Fmt.Plural(History.Sessions.Count, "sesión", "sesiones")} en {History.DaysOfHistory} días. Sin ping en juegos sin conexión.";
+    }
+}
+
+/// <summary>
+/// The row of games over the page: «Todos» and every game of the period, with its icon. The chosen one lights up (the
+/// same pill as the period switch) and the page is filtered to it.
+/// </summary>
+public sealed class GameFilter : WrapPanel
+{
+    private static readonly Geometry AllIcon = Geometry.Parse("M1 1 H7 V7 H1 Z M9 1 H15 V7 H9 Z M1 9 H7 V15 H1 Z M9 9 H15 V15 H9 Z");
+    private readonly Dictionary<string, (Spring Light, TextBlock Text)> _pills = [];
+    private List<string> _ids = [];
+    private string _on = "";
+    public event Action<string?>? Changed;
+
+    public void Set(List<GameInfo> games, string? selected)
+    {
+        var ids = games.Select(g => g.Id).ToList();
+        if (!ids.SequenceEqual(_ids))
+        {
+            _ids = ids;
+            Children.Clear(); _pills.Clear();
+            Add("", "Todos los juegos", Icons.Fill(AllIcon, Palette.Soft, 13));
+            foreach (var g in games) Add(g.Id, g.Name, new GameChip(g, 20));
+        }
+        Pick(selected, false);
+    }
+
+    public void Pick(string? id, bool animate = true)
+    {
+        _on = id ?? "";
+        foreach (var (k, p) in _pills)
+        {
+            var on = k == _on;
+            if (animate) p.Light.To(on ? 1 : 0); else p.Light.Jump(on ? 1 : 0);
+            p.Text.Foreground = Palette.Brush(on ? Palette.Text : Palette.Soft);
+        }
+    }
+
+    private void Add(string id, string name, FrameworkElement icon)
+    {
+        var box = new Grid { Height = 36, Margin = new Thickness(0, 0, 8, 8) };
+        var idle = new Border { CornerRadius = new CornerRadius(18), Background = Palette.Brush(Palette.Surface), BorderBrush = Palette.Brush(Palette.Hex("#23232b")), BorderThickness = new Thickness(1) };
+        var lit = new Border
+        {
+            CornerRadius = new CornerRadius(18), BorderThickness = new Thickness(1), BorderBrush = Palette.Brush(Palette.Frames, 0.5),
+            Background = Palette.Frozen(new LinearGradientBrush(Palette.Hex("#325689"), Palette.Hex("#4b3e70"), 45)), IsHitTestVisible = false, Opacity = 0,
+        };
+        var hover = new Border { CornerRadius = new CornerRadius(18), BorderThickness = new Thickness(1), BorderBrush = Palette.Brush(Palette.Hex("#4b72b1")), IsHitTestVisible = false };
+        var row = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(8, 0, 14, 0), VerticalAlignment = VerticalAlignment.Center };
+        icon.Margin = new Thickness(id == "" ? 4 : 0, 0, 8, 0);
+        var text = new TextBlock { Text = name, FontSize = 13, FontFamily = Palette.SansMedium, Foreground = Palette.Brush(Palette.Soft), VerticalAlignment = VerticalAlignment.Center };
+        row.Children.Add(icon); row.Children.Add(text);
+        box.Children.Add(idle); box.Children.Add(lit); box.Children.Add(hover); box.Children.Add(row);
+        Press.Hover(box, hover);
+        var light = new Spring(300, 30, 0.002, v => lit.Opacity = v);
+        _pills[id] = (light, text);
+        Press.Click(box, () => { if (_on == id) return; Pick(id); Changed?.Invoke(id == "" ? null : id); });
+        Children.Add(box);
+    }
+}
+
+/// <summary>
+/// The session being played, live, over «Análisis»: the game, how long it has run, and its FPS, 1% low, stutters and GPU
+/// temperature rolling with every reading, each against your average in that game. Clicking it opens «En vivo».
+/// </summary>
+public sealed class LiveSession : Grid
+{
+    private readonly Card _card = new(Palette.Neg, "Jugando ahora");
+    private readonly Grid _grid = new();
+    private readonly Border _chipSlot = new() { Margin = new Thickness(0, 0, 14, 0), VerticalAlignment = VerticalAlignment.Center };
+    private readonly TextBlock _name = new() { FontSize = 20, FontFamily = Palette.Sans, FontWeight = FontWeights.Bold, TextTrimming = TextTrimming.CharacterEllipsis, Foreground = Palette.Brush(Palette.Text) };
+    private readonly TextBlock _since = Ui.Text(12.5, Palette.Soft);
+    private readonly StackPanel _game = new() { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+    private readonly Fig _fps = new("FPS", "FPS"), _low = new("1% low", "FPS"), _stut = new("Tirones, último minuto", ""), _gpu = new("GPU", "°C");
+    private string? _exe;
+    private bool _recording, _wide = true;
+    public bool On { get; private set; }
+
+    public LiveSession(Action open)
+    {
+        _card.Web(false);
+        _card.ClipToBounds = true;
+        Children.Add(_card);
+        var names = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+        names.Children.Add(_name); names.Children.Add(_since);
+        _game.Children.Add(_chipSlot); _game.Children.Add(names);
+        _card.Body.Children.Add(_grid);
+        Cursor = System.Windows.Input.Cursors.Hand;
+        Press.Click(this, open);
+        Visibility = Visibility.Collapsed;
+    }
+
+    public void Layout(bool wide)
+    {
+        _wide = wide;
+        _grid.Children.Clear(); _grid.ColumnDefinitions.Clear(); _grid.RowDefinitions.Clear();
+        var cols = wide ? 6 : 4;
+        for (var i = 0; i < cols; i++) _grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        _grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        if (!wide) _grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        Page.Detach(_game);
+        Grid.SetColumn(_game, 0); Grid.SetColumnSpan(_game, wide ? 2 : 4); Grid.SetRow(_game, 0);
+        _grid.Children.Add(_game);
+        var figs = new[] { _fps, _low, _stut, _gpu };
+        for (var i = 0; i < 4; i++)
+        {
+            Page.Detach(figs[i]);
+            Grid.SetColumn(figs[i], wide ? 2 + i : i); Grid.SetRow(figs[i], wide ? 0 : 1);
+            figs[i].Margin = new Thickness(wide || i > 0 ? 16 : 0, wide ? 0 : 14, 0, 0);
+            _grid.Children.Add(figs[i]);
+        }
+    }
+
+    /// <summary>Shows the live feed; true when a recorded session has just ended.</summary>
+    public bool Update(Snapshot? s)
+    {
+        var g = s?.Raw is { } raw && raw.Is() ? raw.O("game") : default;
+        var has = g.Is();
+        var ended = On && !has && _recording;
+        On = has;
+        Visibility = has ? Visibility.Visible : Visibility.Collapsed;
+        if (!has) { _recording = false; _exe = null; return ended; }
+        var exe = (g.S("exe") ?? g.S("name") ?? "?").ToLowerInvariant();
+        // the name the history knows it by (the store's, from the agent), else the feed's
+        var name = History.Games.TryGetValue(exe, out var seen) ? seen.Name : g.S("name") ?? exe;
+        _recording = g.B("recording") == true;
+        var info = seen is not null ? seen : new GameInfo(exe, name, History.Initials(name), Palette.Neg, true);
+        // again when the name changes too: the first readings can come before the history (and its names) has loaded
+        if (exe != _exe || name != _name.Text)
+        {
+            _exe = exe;
+            _chipSlot.Child = new GameChip(info, 48);
+            _name.Text = name;
+            _name.Foreground = Page.GradText(info.Color);
+        }
+        var now = s!.Raw.N("now") ?? DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        var start = g.N("sessionStart") ?? now;
+        var mins = (now - start) / 60000;
+        _since.Text = _recording
+            ? $"Grabando desde las {Fmt.Clock(DateTimeOffset.FromUnixTimeMilliseconds((long)start).LocalDateTime)} · {Ui.Duration(mins)}"
+            : "Detectando el juego: la sesión se grabará en unos segundos";
+        _card.Meta = _recording ? "en directo · pulsa para ir a «En vivo»" : "";
+
+        // against this game's other sessions
+        var rows = History.Sessions.Where(x => x.Game == exe).ToList();
+        double? Avg(Func<SessionRow, double?> f) { var v = rows.Select(f).Where(x => x is not null).Select(x => x!.Value).ToList(); return v.Count > 0 ? v.Average() : null; }
+        var minutes = rows.Sum(x => x.Minutes);
+        _fps.Set(s.Fps, Avg(x => x.Fps), 0, higherIsBetter: true);
+        _low.Set(s.Low1, Avg(x => x.Low), 0, higherIsBetter: true);
+        _stut.Set(s.Stutters60, minutes > 0 ? rows.Sum(x => x.Stutters) / minutes : null, 1, higherIsBetter: false, avgLabel: "por minuto");
+        _gpu.Set(s.GpuTemp, Avg(x => x.GpuMax), 0, higherIsBetter: false, avgLabel: "máx.");
+        return false;
+    }
+
+    /// <summary>One live figure: label, rolling value and unit, and the average it is compared with.</summary>
+    private sealed class Fig : StackPanel
+    {
+        private readonly TextBlock _value = new() { FontSize = 24, FontFamily = Palette.MonoMedium, Foreground = Palette.Brush(Palette.Text) };
+        private readonly TextBlock _avg = Ui.Text(12, Palette.Muted);
+        private readonly Roller _roll;
+        private readonly Roller _roll1;
+
+        public Fig(string label, string unit)
+        {
+            VerticalAlignment = VerticalAlignment.Center;
+            Children.Add(Ui.Text(12, Palette.Muted, null, label));
+            var line = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 2, 0, 0) };
+            line.Children.Add(_value);
+            if (unit != "") line.Children.Add(new TextBlock { Text = " " + unit, FontSize = 12, FontFamily = Palette.Mono, Foreground = Palette.Brush(Palette.Muted), VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(0, 0, 0, 5) });
+            Children.Add(line);
+            Children.Add(_avg);
+            _roll = new Roller(0, t => _value.Text = t);
+            _roll1 = new Roller(1, t => _value.Text = t);
+        }
+
+        public void Set(double? v, double? avg, int dec, bool higherIsBetter, string avgLabel = "")
+        {
+            (dec == 0 ? _roll : _roll1).Set(v is { } x ? Math.Round(x, dec) : null);
+            if (avg is not { } a) { _avg.Text = "sin media todavía"; _avg.Foreground = Palette.Brush(Palette.Muted); return; }
+            _avg.Text = $"tu media{(avgLabel == "" ? "" : " " + avgLabel)}: {Palette.Num(a, dec)}";
+            var better = v is { } y && (higherIsBetter ? y >= a * 0.97 : y <= a * 1.03 + (dec == 1 ? 0.05 : 0));
+            _avg.Foreground = Palette.Brush(v is null ? Palette.Muted : better ? Palette.Pos : Palette.Warn);
+        }
     }
 }

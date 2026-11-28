@@ -53,6 +53,9 @@ public abstract class Page : Grid
         SetRow(Scroll, 1);
         Scroll.Content = Body;
         Children.Add(Scroll);
+        // Test aid (with a demo): PULSO_WIDGET_SCROLL=<px> scrolls the page down a few seconds after it opens.
+        if (Program.Demo && double.TryParse(Environment.GetEnvironmentVariable("PULSO_WIDGET_SCROLL"), out var sy))
+            Loaded += async (_, _) => { await Task.Delay(6000); Scroll.ScrollTo(sy); };
         SizeChanged += (_, e) =>
         {
             if (Math.Abs(e.NewSize.Width - _width) < 1) return;

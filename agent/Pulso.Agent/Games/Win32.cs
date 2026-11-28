@@ -88,7 +88,11 @@ internal static partial class Win32
             }
             catch { /* no version info */ }
         }
-        return Path.GetFileNameWithoutExtension(exe);
+        // an engine's build name, without its platform and build suffixes (SandFall-Win64-Shipping → SandFall)
+        var bare = Path.GetFileNameWithoutExtension(exe);
+        foreach (var suffix in new[] { "-Win64-Shipping", "-WinGDK-Shipping", "-Win64-Test", "-Shipping", "-Win64", "_Win64", "_x64" })
+            if (bare.EndsWith(suffix, StringComparison.OrdinalIgnoreCase) && bare.Length > suffix.Length + 1) return bare[..^suffix.Length];
+        return bare;
     }
 
     private static readonly string[] Generic = ["Unreal Engine", "UnrealGame", "Unity", "Launcher", "Shipping", "BootstrapPackagedGame"];

@@ -22,7 +22,14 @@ public sealed class SessionView : Page
     private readonly DispatcherTimer _play = new() { Interval = TimeSpan.FromMilliseconds(33) };
     private readonly ScrubBar _scrub = new();
     private readonly TimeChart _fps = new(150), _temp = new(130), _mem = new(120), _ping = new(110);
-    private readonly Card _replay, _diag, _events;
+    private readonly Card _replay, _diag, _events, _box, _drv, _prog;
+    private readonly BlackBoxChart _boxChart = new();
+    private readonly Seg<int> _boxWin = new([(500, "1 s"), (2000, "4 s")], 500);
+    private readonly StackPanel _boxBody = new();
+    private readonly TextBlock _boxHead = Ui.Text(15, Palette.Text, Palette.SansMedium), _boxWhy = Ui.Text(13, Palette.Muted);
+    private readonly TextBlock _boxPos = new() { FontFamily = Palette.Mono, FontSize = 12, Foreground = Palette.Brush(Palette.Muted), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(10, 0, 10, 0) };
+    private StutterEvent? _boxEv;
+    private CausesData? _causes;
     private readonly Kpi[] _kpis;
     private readonly TextBlock _meta = new() { FontFamily = Palette.Mono, FontSize = 12, Foreground = Palette.Brush(Palette.Muted), VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis };
     private readonly Btn _playBtn;
@@ -62,6 +69,11 @@ public sealed class SessionView : Page
         _playBtn = new Btn("", Toggle, primary: true, icon: Icons.Fill(Icons.Play, Palette.Text, 13), height: 40) { Margin = new Thickness(0, 0, 14, 0) };
         _diag = NewCard(Palette.Pos, "Diagnóstico");
         _events = NewCard(WhyTone, "Tirones");
+        _box = NewCard(Palette.Neg, "Caja negra del tirón");
+        _box.MetaElement(_boxWin);
+        _boxWin.Changed += v => _boxChart.Window(v);
+        _drv = NewCard(Palette.Disk, "Drivers");
+        _prog = NewCard(Palette.Cpu, "Otros programas");
         _play.Tick += (_, _) => { if (_d is null || _pos >= _d.N - 1) { Stop(); return; } SetPos(_pos + 1); };
         _scrub.Changed += i => { Stop(); SetPos(i, fromScrub: true); };
         foreach (var c in new[] { _fps, _temp, _mem, _ping }) c.Seek += t => { Stop(); if (_d is not null) SetPos(_d.IndexAt(t)); };
@@ -80,9 +92,12 @@ public sealed class SessionView : Page
         var worst = _d.Events.Where(e => e.Ms < 500).MaxBy(e => e.Ms) ?? _d.Events.MaxBy(e => e.Ms); // ≥ 0,5 s: loading screens
         Subline.Set(worst is null ? "Sin tirones en toda la sesión."
             : $"{_s.Stutters} {Fmt.Plural(_s.Stutters, "tirón", "tirones")}; el peor ({Palette.Num(worst.Ms, 0)} ms) a los {Fmt.Mmss(worst.T)}: {char.ToLower(worst.Cause[0]) + worst.Cause[1..]}.");
+        _causes = await History.Causes(_s.Id);
         BuildReplay();
         BuildDiagnosis();
         BuildEvents();
+        BuildCauses();
+        BuildBox();
         Arrange();
         SetPos(0);
     }
@@ -96,11 +111,22 @@ public sealed class SessionView : Page
         Body.Children.Add(Columns(kc, 12, _kpis.Select(k => ((UIElement)k, 1))));
         var side = new StackPanel();
         foreach (var c in new[] { _diag, _events }) { Page.Detach(c); c.Margin = new Thickness(0, 0, 0, 24); side.Children.Add(c); }
-        var grid = _w >= 1140 ? Columns(12, 24, [(_replay, 8), (side, 4)]) : Columns(12, 24, [(_replay, 12), (side, 12)]);
+        var main = new StackPanel();
+        Page.Detach(_replay); _replay.Margin = new Thickness(0); main.Children.Add(_replay);
+        var hasBox = _d?.Events.Any(e => e.HasBox) == true;
+        if (hasBox) { Page.Detach(_box); _box.Margin = new Thickness(0, 24, 0, 0); main.Children.Add(_box); }
+        // drivers | other programs, side by side under the black box (the left column then matches the right one)
+        if (_causes is not null)
+        {
+            var pair = _w >= 884 ? Columns(2, 24, [(_drv, 1), (_prog, 1)]) : Columns(1, 24, [(_drv, 1), (_prog, 1)]);
+            pair.Margin = new Thickness(-12, 24, -12, -24);
+            main.Children.Add(pair);
+        }
+        var grid = _w >= 1140 ? Columns(12, 24, [(main, 8), (side, 4)]) : Columns(12, 24, [(main, 12), (side, 12)]);
         grid.Margin = new Thickness(-12, 12, -12, 0);
-        _replay.VerticalAlignment = VerticalAlignment.Top;
+        main.VerticalAlignment = VerticalAlignment.Top;
         Body.Children.Add(grid);
-        EnterOnce([.. _kpis, _replay, _diag, _events]);
+        EnterOnce([.. _kpis, _replay, _diag, _events, _box, _drv, _prog]);
     }
 
     // ------------------------------------------------------------------ replay
@@ -232,7 +258,7 @@ public sealed class SessionView : Page
     // ------------------------------------------------------------------ diagnosis
     private void BuildDiagnosis()
     {
-        var r = Diagnosis.Of(_s, _d!, History.GameAverages(_s.Game, _s.Id), _marks);
+        var r = Diagnosis.Of(_s, _d!, History.GameAverages(_s.Game, _s.Id), _marks, _causes?.Composed);
         var st = new StackPanel();
         var first = true;
         foreach (var it in r.Items)
@@ -344,12 +370,167 @@ public sealed class SessionView : Page
             var wrap = new Grid();
             wrap.Children.Add(Ui.Rule()); wrap.Children.Add(row);
             var ev = e;
-            Press.Click(wrap, () => { Stop(); SetPos(ev.I); });
+            Press.Click(wrap, () => { Stop(); SetPos(ev.I); if (ev.HasBox) ShowBox(ev); });
             _eventRows.Add((e, row, bar));
             _eventList.Children.Add(wrap);
         }
         if (d.Events.Count > 12)
             _eventList.Children.Add(new Btn(_allEvents ? "Ver menos" : $"Ver los {d.Events.Count} tirones", () => { _allEvents = !_allEvents; FillEvents(); SetPos(_pos); }) { Margin = new Thickness(0, 10, 0, 0) });
+    }
+
+    // ------------------------------------------------------------------ the black box
+    private void BuildBox()
+    {
+        _boxBody.Children.Clear();
+        _boxBody.Children.Add(_boxHead);
+        _boxWhy.TextWrapping = TextWrapping.Wrap; _boxWhy.Margin = new Thickness(0, 4, 0, 14);
+        _boxBody.Children.Add(_boxWhy);
+        _boxBody.Children.Add(_boxChart);
+        var foot = new DockPanel { Margin = new Thickness(0, 12, 0, 0) };
+        var nav = new StackPanel { Orientation = Orientation.Horizontal };
+        nav.Children.Add(new Btn("‹", () => StepBox(-1), height: 28));
+        nav.Children.Add(_boxPos);
+        nav.Children.Add(new Btn("›", () => StepBox(1), height: 28));
+        DockPanel.SetDock(nav, Dock.Right); foot.Children.Add(nav);
+        var legend = new WrapPanel { VerticalAlignment = VerticalAlignment.Center };
+        void Key(string name, Color c, double a, bool line = false)
+        {
+            FrameworkElement m = line
+                ? new Line { X1 = 0, X2 = 14, Y1 = 1, Y2 = 1, Stroke = Palette.Brush(c), StrokeThickness = 2, VerticalAlignment = VerticalAlignment.Center }
+                : new Rectangle { Width = 10, Height = 10, RadiusX = 2, RadiusY = 2, Fill = Palette.Brush(c, a), VerticalAlignment = VerticalAlignment.Center };
+            m.Margin = new Thickness(0, 0, 7, 0);
+            var it = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 2, 16, 2) };
+            it.Children.Add(m); it.Children.Add(Label(name, 12));
+            legend.Children.Add(it);
+        }
+        Key("CPU trabajando", Palette.Cpu, 0.7); Key("CPU esperando", Palette.Frames, 0.32); Key("GPU ocupada", Palette.Gpu, 1, true);
+        Key("Compuesto por Windows", Palette.Warn, 0.3); Key("Drivers", Palette.Neg, 0.8);
+        foot.Children.Add(legend);
+        _boxBody.Children.Add(foot);
+        _box.Body.Children.Clear();
+        _box.Body.Children.Add(_boxBody);
+        // the worst stutter that has its black box (not a loading screen) opens first
+        var first = _d?.Events.Where(e => e.HasBox && e.Ms < 500).MaxBy(e => e.Ms) ?? _d?.Events.FirstOrDefault(e => e.HasBox);
+        if (first is not null) ShowBox(first);
+    }
+
+    private List<StutterEvent> Boxed => _d?.Events.Where(e => e.HasBox).ToList() ?? [];
+
+    private void StepBox(int dir)
+    {
+        var list = Boxed;
+        if (list.Count == 0) return;
+        var i = _boxEv is null ? 0 : list.FindIndex(e => e.Id == _boxEv.Id);
+        ShowBox(list[Math.Clamp(i + dir, 0, list.Count - 1)]);
+    }
+
+    private async void ShowBox(StutterEvent e)
+    {
+        _boxEv = e;
+        var list = Boxed;
+        _boxPos.Text = $"{list.FindIndex(x => x.Id == e.Id) + 1} de {list.Count}";
+        _boxHead.Text = $"{Fmt.Mmss(e.T)} · {Palette.Num(e.Ms, 0)} ms · {e.Cause}";
+        _boxWhy.Text = BoxSentence(e);
+        var d = await History.Box(_s.Id, e.Id);
+        if (_boxEv?.Id != e.Id || d is null) return;
+        _boxChart.Set(d, _boxWin.Value);
+    }
+
+    /// <summary>What the frame was made of, in one sentence.</summary>
+    private string BoxSentence(StutterEvent e)
+    {
+        var parts = new List<string>();
+        if (e.CpuBusy is { } cb) parts.Add($"la CPU trabajó {Palette.Num(cb, 1)} ms" + (e.CpuWait is { } cw && cw >= 0.5 ? $" y esperó {Palette.Num(cw, 1)} ms" : ""));
+        if (e.GpuBusy is { } gb) parts.Add($"la GPU, {Palette.Num(gb, 1)} ms");
+        var excess = _s.Start >= StutterEvent.DpcExcessSince;
+        if (e.DpcMs is { } dm)
+            parts.Add(excess
+                ? (dm >= 0.5 ? $"los drivers ocuparon una CPU {Palette.Num(dm, 1)} ms más de lo normal" + (e.DpcDriver is { } dd && dm >= 1 ? $" ({DriverNames.Describe(dd)})" : "") : "ningún driver por encima de lo normal")
+                : $"los drivers ocuparon hasta {Palette.Num(dm, 1)} ms una CPU, contando lo que ocupan siempre");
+        if (e.Mode == 2) parts.Add("Windows estaba componiendo el juego (algo encima)");
+        var s = parts.Count > 0 ? char.ToUpper(parts[0][0]) + string.Join("; ", parts)[1..] + "." : "";
+        if ((e.Overlap & 1) != 0) s += " Coincidió con una lectura de sensores de Pulso.";
+        return (e.Detail.Length > 0 ? char.ToUpper(e.Detail[0]) + e.Detail[1..] + ". " : "") + s;
+    }
+
+    // ------------------------------------------------------------------ drivers and other programs
+    private void BuildCauses()
+    {
+        var c = _causes;
+        if (c is null || _d is null) return;
+        var minutes = Math.Max(1, c.Seconds / 60);
+        var precise = _d.Events.Where(e => e.Precise && e.Ms < 500).ToList();
+
+        // Drivers: time per minute holding a CPU, and the longest single one
+        var drvRows = new StackPanel();
+        var drv = c.Drivers.Take(5).ToList();
+        var dmax = drv.Select(x => x.TotalMs / minutes).DefaultIfEmpty(1).Max();
+        var k = 0;
+        foreach (var (name, _, total, max, over1) in drv)
+            drvRows.Children.Add(CauseRow(DriverNames.Describe(name), $"{Palette.Num(total / minutes, 1)} ms/min · máx. {Palette.Num(max, 2)} ms",
+                total / minutes / Math.Max(1e-9, dmax), double.NaN, max >= 1 ? Palette.Warn : Palette.Disk, k++ * 0.05,
+                [$"{DriverNames.Describe(name)}", $"`{Palette.Num(total / minutes, 1)} ms` por minuto", $"La más larga, `{Palette.Num(max, 2)} ms`", $"`{over1}` de 1 ms o más"]));
+        if (drv.Count == 0) drvRows.Children.Add(Label("Sin medir: hace falta el agente como administrador."));
+        var hit = precise.Count(e => e.DpcMs >= 3);
+        var longest = c.Drivers.Select(x => x.MaxMs).DefaultIfEmpty(0).Max();
+        var drvFoot = precise.Count == 0 ? ""
+            : _s.Start < StutterEvent.DpcExcessSince
+                ? $"Ningún driver retuvo una CPU más de {Palette.Num(longest, 1)} ms de una vez: ninguno basta para un tirón por sí solo."
+            : hit == 0
+                ? $"En ninguno de los {precise.Count} tirones un driver ocupó una CPU 3 ms más de lo normal: los drivers quedan descartados."
+                : $"En {hit} de {precise.Count} tirones un driver ocupó una CPU 3 ms más de lo normal.";
+        Fill(_drv, drvRows, drvFoot, "por minuto de juego");
+
+        // Other programs: their usual share of a core against the share in the moments of the stutters
+        var progRows = new StackPanel();
+        var procs = c.Procs.Where(p => p.Normal >= 1 || p.Flagged > 0).OrderByDescending(p => p.AtStutters - p.Normal).Take(5).ToList();
+        var pmax = procs.Select(p => Math.Max(p.Normal, p.AtStutters)).DefaultIfEmpty(1).Max();
+        k = 0;
+        foreach (var (name, normal, at, flagged) in procs)
+        {
+            var up = at - normal >= 5 && at >= normal * 1.5;
+            progRows.Children.Add(CauseRow(name, $"{Palette.Num(normal, 0)} % → {Palette.Num(at, 0)} %", at / Math.Max(1e-9, pmax), normal / Math.Max(1e-9, pmax),
+                up ? Palette.Warn : Palette.Cpu, k++ * 0.05,
+                [name, $"Normal `{Palette.Num(normal, 1)} %` de un núcleo", $"En los tirones `{Palette.Num(at, 1)} %`", $"Muy por encima en `{flagged}` tirones"]));
+        }
+        if (procs.Count == 0) progRows.Children.Add(Label("Ningún otro programa usó CPU de forma notable."));
+        string progFoot = "";
+        if (c.Precise > 0 && c.SensorDuty is { } duty)
+        {
+            var avgMs = precise.Count > 0 ? precise.Average(e => e.Ms) : 30;
+            var expected = c.Precise * Math.Min(1, duty + avgMs / 1000);
+            progFoot = $"Las lecturas de sensores de Pulso coincidieron con {c.DuringSensors} de {c.Precise} tirones; por azar serían unas {Palette.Num(expected, 0)}.";
+        }
+        Fill(_prog, progRows, progFoot, "normal → en los tirones");
+    }
+
+    private static void Fill(Card card, StackPanel rows, string foot, string meta)
+    {
+        card.Meta = meta;
+        var st = new StackPanel();
+        st.Children.Add(rows);
+        if (foot != "") { var f = Label(foot, 13); f.TextWrapping = TextWrapping.Wrap; f.Margin = new Thickness(0, 14, 0, 0); st.Children.Add(f); }
+        card.Body.Children.Clear();
+        card.Body.Children.Add(st);
+    }
+
+    /// <summary>A name, its figures on the right, and a bar (with the usual level as a tick) that springs in.</summary>
+    public static FrameworkElement CauseRow(string name, string figures, double frac, double mark, Color c, double delay, string[] tip)
+    {
+        var g = new Grid { Margin = new Thickness(0, 0, 0, 12), Background = Brushes.Transparent };
+        g.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        g.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        var n = Ui.Text(13.5, Palette.Text, null, name); n.TextTrimming = TextTrimming.CharacterEllipsis;
+        var v = new TextBlock { Text = figures, FontFamily = Palette.Mono, FontSize = 12.5, Foreground = Palette.Brush(Palette.Soft), HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(12, 0, 0, 0) };
+        var head = new DockPanel();
+        DockPanel.SetDock(v, Dock.Right); head.Children.Add(v); head.Children.Add(n);
+        g.Children.Add(head);
+        var bar = new ShareBar(c) { Margin = new Thickness(0, 7, 0, 0) };
+        Grid.SetRow(bar, 1); g.Children.Add(bar);
+        bar.Loaded += (_, _) => bar.Set(frac, mark, delay);
+        g.MouseMove += (_, e) => TipLayer.Current?.Show(g, e.GetPosition(g), tip);
+        g.MouseLeave += (_, _) => TipLayer.Current?.Hide();
+        return g;
     }
 
     /// <summary>A row of a four-column comparison table: label, this, the reference, the change.</summary>

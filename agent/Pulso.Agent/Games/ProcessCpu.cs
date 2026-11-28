@@ -1,52 +1,182 @@
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 
 namespace Pulso.Agent.Games;
 
 /// <summary>
-/// Which other process is eating CPU right now (sampled every 2 s, only while a game runs).
-/// Used to blame a stutter on "Defender scanning" rather than leaving it unexplained.
+/// CPU use of every other program, a few times a second while a game runs, from one system call (no Process objects).
+/// Keeps what each program normally uses during the session, so a stutter can name the one that was clearly above
+/// its normal at that moment, and the session can say which programs are busier when stutters happen than otherwise.
+/// Memory is fixed: one reusable native buffer and a short ring of recent samples.
 /// </summary>
-public sealed class ProcessCpu
+public sealed unsafe partial class ProcessCpu : IDisposable
 {
-    private Dictionary<int, (TimeSpan Cpu, string Name)> _last = new();
-    private long _lastTick;
-    private static readonly int Cores = Environment.ProcessorCount;
-    private static readonly HashSet<string> Skip = new(StringComparer.OrdinalIgnoreCase) { "Idle", "System", "Pulso.Agent", "PresentMon", "Memory Compression", "Registry" };
+    private static readonly HashSet<string> Skip = new(StringComparer.OrdinalIgnoreCase) { "", "Idle", "System", "Registry", "Memory Compression", "Secure System" };
+    private const int Recent = 24;
 
+    private byte* _buf;
+    private int _bufLen = 1 << 20;
+    private Dictionary<long, (long Cpu, string Name)> _last = []; // by pid ^ create time
+    private long _lastQpc;
+    private readonly object _lock = new();
+
+    /// <summary>One interval: the share of a core each program used between the two times (programs ≥ 1 % only).</summary>
+    public sealed record Sample(long From, long To, Dictionary<string, float> Pct);
+    private readonly Queue<Sample> _recent = new();
+
+    // Session baseline: sum and sum of squares of each program's share per interval, over every interval.
+    private readonly Dictionary<string, (double Sum, double Sq)> _base = new(StringComparer.OrdinalIgnoreCase);
+    private long _samples;
+    // At stutters: sum of each program's share in the interval of the stutter, and how often it was flagged.
+    private readonly Dictionary<string, (double Sum, int Flagged)> _atHitch = new(StringComparer.OrdinalIgnoreCase);
+    private int _hitches;
+
+    /// <summary>The busiest other program in the last interval.</summary>
     public (string Name, double PctOfCore)? Top { get; private set; }
 
-    public void Sample(int excludePid)
+    /// <summary>Called with every program seen in each scan (pid, name), for the experiment that moves apps.</summary>
+    public event Action<IReadOnlyList<(int Pid, string Name)>>? Scanned;
+
+    public ProcessCpu() => _buf = (byte*)NativeMemory.Alloc((nuint)_bufLen);
+
+    public void Reset()
     {
-        var now = Environment.TickCount64;
-        var cur = new Dictionary<int, (TimeSpan, string)>();
-        (string, double)? best = null;
-        var dt = (now - _lastTick) / 1000.0;
-        foreach (var p in Process.GetProcesses())
-        {
-            using (p)
-            {
-                try
-                {
-                    if (p.Id == excludePid || Skip.Contains(p.ProcessName)) continue;
-                    var cpu = p.TotalProcessorTime;
-                    cur[p.Id] = (cpu, p.ProcessName);
-                    if (_lastTick > 0 && _last.TryGetValue(p.Id, out var prev))
-                    {
-                        var pct = (cpu - prev.Cpu).TotalSeconds / dt * 100; // % of one core
-                        if (best is null || pct > best.Value.Item2) best = (p.ProcessName + ".exe", pct);
-                    }
-                }
-                catch { /* access denied or exited */ }
-            }
-        }
-        _last = cur;
-        _lastTick = now;
-        Top = best is { } b ? (b.Item1, Math.Round(b.Item2)) : null;
+        lock (_lock) { _base.Clear(); _samples = 0; _atHitch.Clear(); _hitches = 0; }
     }
 
-    /// <summary>Working set (MB) and CPU (% of the whole machine) of the agent and its PresentMon child.</summary>
+    public void Scan(int excludePid)
+    {
+        var now = Stopwatch.GetTimestamp();
+        int ret = 0;
+        for (var tries = 0; tries < 3; tries++)
+        {
+            ret = NtQuerySystemInformation(5 /* SystemProcessInformation */, _buf, _bufLen, out var need);
+            if (ret != unchecked((int)0xC0000004)) break; // STATUS_INFO_LENGTH_MISMATCH
+            NativeMemory.Free(_buf);
+            _bufLen = Math.Max(_bufLen * 2, need + (1 << 16));
+            _buf = (byte*)NativeMemory.Alloc((nuint)_bufLen);
+        }
+        if (ret != 0) return;
+
+        var cur = new Dictionary<long, (long, string)>(_last.Count + 16);
+        var pct = new Dictionary<string, float>(StringComparer.OrdinalIgnoreCase);
+        var seen = new List<(int, string)>(_last.Count + 16);
+        var dt = _lastQpc > 0 ? (now - _lastQpc) / (double)Stopwatch.Frequency : 0;
+        for (var p = _buf; ;)
+        {
+            // SYSTEM_PROCESS_INFORMATION (x64): NextEntryOffset 0, CreateTime 32, UserTime 40, KernelTime 48,
+            // ImageName (UNICODE_STRING: Length 56, Buffer 64), UniqueProcessId 80.
+            var next = *(uint*)p;
+            var pid = (int)*(nint*)(p + 80);
+            if (pid != 0 && pid != excludePid)
+            {
+                var create = *(long*)(p + 32);
+                var key = pid ^ create;
+                var cpu = *(long*)(p + 40) + *(long*)(p + 48);
+                string name;
+                if (_last.TryGetValue(key, out var prev)) name = prev.Name;
+                else
+                {
+                    var len = *(ushort*)(p + 56);
+                    var str = *(char**)(p + 64);
+                    name = str is null || len == 0 ? "" : new string(str, 0, len / 2);
+                }
+                cur[key] = (cpu, name);
+                seen.Add((pid, name));
+                if (dt > 0 && prev.Name is not null && !Skip.Contains(name))
+                {
+                    var v = (float)((cpu - prev.Cpu) / 1e7 / dt * 100); // % of one core
+                    if (v >= 1) pct[name] = pct.GetValueOrDefault(name) + v;
+                }
+            }
+            if (next == 0) break;
+            p += next;
+        }
+        var from = _lastQpc;
+        _last = cur;
+        _lastQpc = now;
+        if (dt <= 0) return;
+        var top = pct.Count > 0 ? pct.MaxBy(kv => kv.Value) : default;
+        Top = pct.Count > 0 ? (top.Key, Math.Round(top.Value)) : null;
+        lock (_lock)
+        {
+            _recent.Enqueue(new Sample(from, now, pct));
+            while (_recent.Count > Recent) _recent.Dequeue();
+            _samples++;
+            foreach (var (n, v) in pct)
+            {
+                var b = _base.GetValueOrDefault(n);
+                _base[n] = (b.Sum + v, b.Sq + (double)v * v);
+            }
+        }
+        Scanned?.Invoke(seen);
+    }
+
+    /// <summary>A program well above its normal in the interval that holds <paramref name="qpc"/>: (name, share, normal).</summary>
+    public (string Name, double Pct, double Normal)? Unusual(long qpc, bool count)
+    {
+        lock (_lock)
+        {
+            Sample? s = null;
+            foreach (var r in _recent) if (qpc > r.From && qpc <= r.To) { s = r; break; }
+            if (s is null) return null;
+            if (count) _hitches++;
+            (string, double, double)? best = null;
+            double bestExcess = 0;
+            foreach (var (n, v) in s.Pct)
+            {
+                var (mean, sd) = Normal(n);
+                if (count)
+                {
+                    var h = _atHitch.GetValueOrDefault(n);
+                    _atHitch[n] = (h.Sum + v, h.Flagged);
+                }
+                var excess = v - mean;
+                if (v >= 15 && excess >= Math.Max(15, 3 * sd) && excess > bestExcess) { bestExcess = excess; best = (n, v, mean); }
+            }
+            if (best is { } b && count)
+            {
+                var h = _atHitch[b.Item1];
+                _atHitch[b.Item1] = (h.Sum, h.Flagged + 1);
+            }
+            return best;
+        }
+    }
+
+    private (double Mean, double Sd) Normal(string name)
+    {
+        if (_samples < 10 || !_base.TryGetValue(name, out var b)) return (0, 0);
+        var mean = b.Sum / _samples;
+        return (mean, Math.Sqrt(Math.Max(0, b.Sq / _samples - mean * mean)));
+    }
+
+    public sealed record ProcStat(string Name, double Normal, double AtStutters, int Flagged, int Stutters);
+
+    /// <summary>Programs that use at least 1 % of a core on average or were flagged: normal share vs share at stutters.</summary>
+    public List<ProcStat> Stats()
+    {
+        lock (_lock)
+        {
+            if (_samples == 0) return [];
+            var list = new List<ProcStat>();
+            foreach (var (n, b) in _base)
+            {
+                var normal = b.Sum / _samples;
+                var h = _atHitch.GetValueOrDefault(n);
+                if (normal < 1 && h.Flagged == 0) continue;
+                list.Add(new ProcStat(n, Math.Round(normal, 1), _hitches > 0 ? Math.Round(h.Sum / _hitches, 1) : 0, h.Flagged, _hitches));
+            }
+            return list.OrderByDescending(p => p.AtStutters - p.Normal).Take(40).ToList();
+        }
+    }
+
+    // ---- The agent's own use (unchanged) ----
+
+    private static readonly int Cores = Environment.ProcessorCount;
     private TimeSpan _selfCpu;
     private long _selfTick;
+
+    /// <summary>Working set (MB) and CPU (% of the whole machine) of the agent and its PresentMon child.</summary>
     public (double RamMb, double CpuPct) Self()
     {
         double ram = 0;
@@ -60,4 +190,12 @@ public sealed class ProcessCpu
         _selfCpu = cpu; _selfTick = now;
         return (Math.Round(ram / 1048576), Math.Round(Math.Max(0, pct), 1));
     }
+
+    public void Dispose()
+    {
+        if (_buf is not null) { NativeMemory.Free(_buf); _buf = null; }
+    }
+
+    [LibraryImport("ntdll.dll")]
+    private static partial int NtQuerySystemInformation(int infoClass, void* info, int length, out int returned);
 }

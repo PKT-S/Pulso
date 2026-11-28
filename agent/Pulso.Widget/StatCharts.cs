@@ -73,6 +73,42 @@ internal static class Draw
         return g;
     }
 
+    /// <summary>A smooth line through points in time order that never runs back or overshoots them (monotone cubic,
+    /// Fritsch–Carlson): two sessions close together stay a steep step, not a loop.</summary>
+    public static StreamGeometry Monotone(IReadOnlyList<Point> p, bool closeTo = false, double baseY = 0)
+    {
+        var g = new StreamGeometry();
+        var n = p.Count;
+        using (var c = g.Open())
+        {
+            if (n == 0) return g;
+            c.BeginFigure(closeTo ? new Point(p[0].X, baseY) : p[0], closeTo, closeTo);
+            if (closeTo) c.LineTo(p[0], false, false);
+            if (n > 1)
+            {
+                var d = new double[n - 1];
+                for (var i = 0; i < n - 1; i++) d[i] = (p[i + 1].Y - p[i].Y) / Math.Max(1e-6, p[i + 1].X - p[i].X);
+                var t = new double[n];
+                t[0] = d[0]; t[n - 1] = d[n - 2];
+                for (var i = 1; i < n - 1; i++) t[i] = d[i - 1] * d[i] <= 0 ? 0 : (d[i - 1] + d[i]) / 2;
+                for (var i = 0; i < n - 1; i++)
+                {
+                    if (d[i] == 0) { t[i] = t[i + 1] = 0; continue; }
+                    double a = t[i] / d[i], b = t[i + 1] / d[i], s = a * a + b * b;
+                    if (s > 9) { var k = 3 / Math.Sqrt(s); t[i] = k * a * d[i]; t[i + 1] = k * b * d[i]; }
+                }
+                for (var i = 0; i < n - 1; i++)
+                {
+                    var h = p[i + 1].X - p[i].X;
+                    c.BezierTo(new Point(p[i].X + h / 3, p[i].Y + t[i] * h / 3), new Point(p[i + 1].X - h / 3, p[i + 1].Y - t[i + 1] * h / 3), p[i + 1], true, true);
+                }
+            }
+            if (closeTo) c.LineTo(new Point(p[^1].X, baseY), false, false);
+        }
+        g.Freeze();
+        return g;
+    }
+
     public static LinearGradientBrush Fade(Color c, double a)
     {
         var b = new LinearGradientBrush { StartPoint = new Point(0, 0), EndPoint = new Point(0, 1) };
@@ -85,132 +121,40 @@ internal static class Draw
     public static string Hours(double minutes) => Ui.Duration(minutes);
 }
 
-/// <summary>Hours played per day over the last six months, as the dashboard's calendar heatmap: a week per column,
-/// Monday on top; the chosen period at full colour; hover for the day, click to filter the sessions.</summary>
-public sealed class CalendarHeat : FrameworkElement
-{
-    public static readonly (double Max, Color C, string Label)[] Pieces =
-    [
-        (0, Palette.Hex("#1c1c23"), "Sin jugar"), (60, Palette.Hex("#1b3358"), "Hasta 1 h"), (120, Palette.Hex("#24518f"), "1–2 h"),
-        (240, Palette.Hex("#3a7ad0"), "2–4 h"), (double.MaxValue, Palette.Hex("#8cbcff"), "Más de 4 h"),
-    ];
-    private const double Left = 26, Top = 22, CellH = 30;
-    private DateTime _from, _start, _monday;
-    private DateTime? _selected, _hover;
-    private double _intro = 1;
-    private readonly Tween _tween;
-    public event Action<DateTime>? DayClicked;
-
-    public CalendarHeat()
-    {
-        Height = Top + 7 * CellH + 4;
-        _tween = new Tween(0.9, p => { _intro = p; InvalidateVisual(); });
-        MouseMove += (_, e) => Hover(e.GetPosition(this));
-        MouseLeave += (_, _) => { _hover = null; TipLayer.Current?.Hide(); InvalidateVisual(); };
-        MouseLeftButtonDown += (_, e) => { if (DayAt(e.GetPosition(this)) is { } d && History.MinutesByDay.GetValueOrDefault(d) > 0) { e.Handled = true; DayClicked?.Invoke(d); } };
-        Cursor = Cursors.Hand;
-    }
-
-    public void Set(DateTime from, DateTime? selected, bool animate)
-    {
-        _from = from; _selected = selected;
-        _start = History.Today.AddDays(-(History.DaysOfHistory - 1));
-        _monday = _start.AddDays(-(((int)_start.DayOfWeek + 6) % 7));
-        if (animate) _tween.Start(); else InvalidateVisual();
-    }
-
-    private int Cols => (int)((History.Today - _monday).TotalDays / 7) + 1;
-    private double CellW => Math.Max(4, (ActualWidth - Left - 2) / Math.Max(1, Cols));
-
-    private Rect CellRect(DateTime d)
-    {
-        var col = (int)((d - _monday).TotalDays / 7);
-        var row = ((int)d.DayOfWeek + 6) % 7;
-        return new Rect(Left + col * CellW, Top + row * CellH, CellW, CellH);
-    }
-
-    private DateTime? DayAt(Point p)
-    {
-        if (p.X < Left || p.Y < Top) return null;
-        int col = (int)((p.X - Left) / CellW), row = (int)((p.Y - Top) / CellH);
-        if (row > 6) return null;
-        var d = _monday.AddDays(col * 7 + row);
-        return d < _start || d > History.Today ? null : d;
-    }
-
-    private void Hover(Point p)
-    {
-        var d = DayAt(p);
-        if (d != _hover) { _hover = d; InvalidateVisual(); }
-        if (d is not { } day) { TipLayer.Current?.Hide(); return; }
-        var m = History.MinutesByDay.GetValueOrDefault(day);
-        TipLayer.Current?.Show(this, p, Fmt.LongDate(day), m > 0 ? $"`{Ui.Duration(m)}`" : "Sin jugar");
-    }
-
-    protected override void OnRender(DrawingContext dc)
-    {
-        if (_start == default) return;
-        dc.DrawRectangle(Brushes.Transparent, null, new Rect(0, 0, ActualWidth, ActualHeight));
-        string[] week = ["L", "M", "X", "J", "V", "S", "D"];
-        for (var r = 0; r < 7; r++)
-        {
-            var t = Draw.Text(this, week[r], 11, Palette.Muted);
-            dc.DrawText(t, new Point(Left - 8 - t.Width, Top + r * CellH + (CellH - t.Height) / 2));
-        }
-        var lastMonth = -1;
-        var i = 0;
-        var n = (History.Today - _start).TotalDays + 1;
-        for (var d = _start; d <= History.Today; d = d.AddDays(1), i++)
-        {
-            var rc = CellRect(d);
-            // a month's name over its first week; the first month only if a couple of its weeks are shown
-            if (d.Month != lastMonth && (lastMonth != -1 || (new DateTime(d.Year, d.Month, 1).AddMonths(1) - d).TotalDays >= 14))
-            {
-                var name = Fmt.Months[d.Month - 1];
-                var t = Draw.Text(this, char.ToUpper(name[0]) + name[1..], 11, Palette.Muted);
-                if (rc.X + t.Width < ActualWidth) dc.DrawText(t, new Point(rc.X, 2));
-            }
-            lastMonth = d.Month;
-            // each day fades in a little after the one before (animationDelay i * 3 ms)
-            var a = Math.Clamp((_intro * (0.9 + n * 0.003) - i * 0.003) / 0.3, 0, 1);
-            if (a <= 0) continue;
-            var m = History.MinutesByDay.GetValueOrDefault(d);
-            var c = Pieces.First(p => m <= p.Max || (p.Max == 0 && m == 0)).C;
-            if (m > 0) c = Pieces.Skip(1).First(p => m <= p.Max).C;
-            var inner = new Rect(rc.X + 1.5, rc.Y + 1.5, Math.Max(1, rc.Width - 3), rc.Height - 3);
-            var op = (d >= _from ? 1 : 0.28) * a;
-            dc.PushOpacity(op);
-            dc.DrawRoundedRectangle(Palette.Brush(c), null, inner, 4, 4);
-            dc.Pop();
-            if (d == _selected || d == _hover)
-                dc.DrawRoundedRectangle(null, Draw.Pen(Palette.Text, 1.5, d == _selected ? 1 : 0.7), inner, 4, 4);
-        }
-    }
-}
-
-/// <summary>Minutes played by weekday and hour (the dashboard's "Cuándo juegas" heatmap).</summary>
+/// <summary>Minutes played by weekday and hour (the dashboard's "Cuándo juegas" heatmap). The first time the cells fade in
+/// one after the other; after that (another period or game) each cell blends into its new colour.</summary>
 public sealed class DayHourHeat : FrameworkElement
 {
     private const double L = 22, R = 2, T = 4, B = 24;
     private double[,] _m = new double[7, 24];
-    private double _max = 1, _intro = 1;
+    private Color[,] _was = new Color[7, 24], _now = new Color[7, 24];
+    private double _max = 1, _intro = 1, _blend = 1;
+    private bool _shown;
     private int _days;
     private (int D, int H)? _hover;
-    private readonly Tween _tween;
+    private readonly Tween _tween, _morph;
 
     public DayHourHeat()
     {
         Height = 196;
         _tween = new Tween(1.3, p => { _intro = p; InvalidateVisual(); });
+        _morph = new Tween(0.55, p => { _blend = p; InvalidateVisual(); });
         MouseMove += (_, e) => Hover(e.GetPosition(this));
         MouseLeave += (_, _) => { _hover = null; TipLayer.Current?.Hide(); InvalidateVisual(); };
     }
+
+    public static Color Piece(double v, double max) =>
+        v <= 0 ? Draw.Heat[0] : v <= max * 0.25 ? Draw.Heat[1] : v <= max * 0.5 ? Draw.Heat[2] : v <= max * 0.75 ? Draw.Heat[3] : Draw.Heat[4];
 
     public void Set(double[,] m, int days, bool animate)
     {
         _m = m; _days = days; _max = 1;
         foreach (var v in m) _max = Math.Max(_max, v);
-        if (animate) _tween.Start(); else InvalidateVisual();
+        _was = _now; _now = new Color[7, 24];
+        for (var d = 0; d < 7; d++) for (var h = 0; h < 24; h++) _now[d, h] = Piece(m[d, h], _max);
+        if (!animate) { _blend = 1; InvalidateVisual(); }
+        else if (_shown) _morph.Start();
+        else { _shown = true; _blend = 1; _tween.Start(); }
     }
 
     private double CW => (ActualWidth - L - R) / 24;
@@ -221,7 +165,7 @@ public sealed class DayHourHeat : FrameworkElement
         int h = (int)((p.X - L) / CW), d = (int)((p.Y - T) / CH);
         if (p.X < L || p.Y < T || h > 23 || d > 6) { _hover = null; TipLayer.Current?.Hide(); InvalidateVisual(); return; }
         if (_hover != (d, h)) { _hover = (d, h); InvalidateVisual(); }
-        TipLayer.Current?.Show(this, p, $"{Fmt.WeekLong[d]}, {h:00}:00–{(h + 1) % 24:00}:00", $"`{Ui.Duration(_m[d, h])}` en {_days} días");
+        TipLayer.Current?.Show(this, p, $"{Fmt.WeekLong[d]}, {h:00}:00–{(h + 1) % 24:00}:00", _m[d, h] > 0 ? $"`{Ui.Duration(_m[d, h])}` en {_days} días" : "Sin jugar");
     }
 
     protected override void OnRender(DrawingContext dc)
@@ -238,145 +182,24 @@ public sealed class DayHourHeat : FrameworkElement
             var t = Draw.Text(this, $"{h:00}", 11, Palette.Muted, Palette.Mono);
             dc.DrawText(t, new Point(L + h * CW + (CW - t.Width) / 2, ActualHeight - B + 6));
         }
+        var k = Motion.SpringAt(_blend);
         for (var d = 0; d < 7; d++)
             for (var h = 0; h < 24; h++)
             {
                 var delay = (h * 18 + d * 30) / 1000.0;
                 var a = Math.Clamp((_intro * 1.3 - delay) / 0.35, 0, 1);
                 if (a <= 0) continue;
-                var v = _m[d, h];
-                var c = v <= 0 ? Draw.Heat[0] : v <= _max * 0.25 ? Draw.Heat[1] : v <= _max * 0.5 ? Draw.Heat[2] : v <= _max * 0.75 ? Draw.Heat[3] : Draw.Heat[4];
                 var rc = new Rect(L + h * CW + 1, T + d * CH + 1, Math.Max(1, CW - 2), Math.Max(1, CH - 2));
                 dc.PushOpacity(a);
-                dc.DrawRoundedRectangle(Palette.Brush(c), _hover == (d, h) ? Draw.Pen(Palette.Text, 1) : null, rc, 3, 3);
+                // the old colour under the new one fading in (no brush per blended colour)
+                var was = _was[d, h];
+                if (k < 1 && was.A > 0 && was != _now[d, h]) dc.DrawRoundedRectangle(Palette.Brush(was), null, rc, 3, 3);
+                if (k < 1 && was.A > 0 && was != _now[d, h]) dc.PushOpacity(k);
+                dc.DrawRoundedRectangle(Palette.Brush(_now[d, h]), null, rc, 3, 3);
+                if (k < 1 && was.A > 0 && was != _now[d, h]) dc.Pop();
+                if (_hover == (d, h)) dc.DrawRoundedRectangle(null, Draw.Pen(Palette.Text, 1), rc, 3, 3);
                 dc.Pop();
             }
-    }
-}
-
-/// <summary>A metric per session over the period, for one game (the dashboard's "Rendimiento" chart): a smooth glowing
-/// line with a fading area, the day of the last driver change marked.</summary>
-public sealed class TrendChart : FrameworkElement
-{
-    private const double L = 46, R = 8, T = 22, B = 24;
-    private List<(DateTime At, double V)> _pts = [];
-    private DateTime _from, _to;
-    private Color _c = Palette.Frames;
-    private DateTime? _driver;
-    private double _lo, _hi, _step, _intro = 1;
-    private int? _hover;
-    private readonly Tween _tween;
-
-    public TrendChart()
-    {
-        Height = 176;
-        _tween = new Tween(0.9, p => { _intro = p; InvalidateVisual(); });
-        MouseMove += (_, e) => Hover(e.GetPosition(this));
-        MouseLeave += (_, _) => { _hover = null; TipLayer.Current?.Hide(); InvalidateVisual(); };
-    }
-
-    public void Set(List<(DateTime At, double V)> pts, DateTime from, Color c, DateTime? driver, bool animate)
-    {
-        _pts = pts; _from = from; _to = History.Today.AddDays(1); _c = c; _driver = driver is { } d && d >= from ? d : null;
-        var vals = pts.Count > 0 ? pts.Select(p => p.V).ToList() : [0];
-        double lo = vals.Min(), hi = vals.Max(), pad = Math.Max(4, (hi - lo) * 0.25);
-        _lo = Math.Max(0, Math.Floor((lo - pad) / 10) * 10); _hi = Math.Ceiling((hi + pad) / 10) * 10;
-        if (_hi <= _lo) _hi = _lo + 10;
-        _step = Draw.Nice((_hi - _lo) / 4);
-        _hover = null;
-        if (animate) _tween.Start(); else InvalidateVisual();
-    }
-
-    private double X(DateTime t) => L + (ActualWidth - L - R) * (t - _from).TotalMilliseconds / Math.Max(1, (_to - _from).TotalMilliseconds);
-    private double Y(double v) => T + (ActualHeight - T - B) * (1 - (v - _lo) / (_hi - _lo));
-
-    private void Hover(Point p)
-    {
-        if (_pts.Count == 0) return;
-        var i = 0; var best = double.MaxValue;
-        for (var k = 0; k < _pts.Count; k++) { var dx = Math.Abs(X(_pts[k].At) - p.X); if (dx < best) { best = dx; i = k; } }
-        if (_hover != i) { _hover = i; InvalidateVisual(); }
-        var pt = _pts[i];
-        TipLayer.Current?.Show(this, p, $"{Fmt.LongDate(pt.At)} · {Fmt.Clock(pt.At)}", $"`{Palette.Num(pt.V, 0)} FPS`");
-    }
-
-    protected override void OnRender(DrawingContext dc)
-    {
-        double W = ActualWidth, H = ActualHeight;
-        if (W < 60 || _from == default) return;
-        dc.DrawRectangle(Brushes.Transparent, null, new Rect(0, 0, W, H));
-        for (var v = _lo; v <= _hi + 0.001; v += _step)
-        {
-            var y = Math.Round(Y(v)) + 0.5;
-            dc.DrawLine(Draw.Pen(Draw.Grid, 1), new Point(L, y), new Point(W - R, y));
-            var t = Draw.Text(this, Palette.Num(v, 0), 11, Palette.Muted, Palette.Mono);
-            dc.DrawText(t, new Point(L - 8 - t.Width, y - t.Height / 2));
-        }
-        dc.DrawLine(Draw.Pen(Draw.Axis, 1), new Point(L, H - B + 0.5), new Point(W - R, H - B + 0.5));
-        var days = Math.Max(1, (_to - _from).TotalDays);
-        var every = Math.Max(1, Math.Ceiling(days / 5));
-        double lastRight = -1;
-        for (var d = _from; d < _to; d = d.AddDays(every))
-        {
-            var t = Draw.Text(this, Fmt.ShortDate(d), 11, Palette.Muted, Palette.Mono);
-            var x = X(d) - t.Width / 2;
-            if (x < lastRight + 8 || x + t.Width > W) continue;
-            dc.DrawText(t, new Point(Math.Max(L - 8, x), H - B + 6)); lastRight = x + t.Width;
-        }
-        if (_driver is { } drv)
-        {
-            var x = Math.Round(X(drv)) + 0.5;
-            dc.DrawLine(Draw.Pen(Palette.Muted, 1, 1, [3, 3]), new Point(x, T), new Point(x, H - B));
-            var t = Draw.Text(this, "Driver nuevo", 11, Palette.Soft);
-            dc.DrawText(t, new Point(Math.Min(x + 4, W - R - t.Width), T - t.Height - 2));
-        }
-        if (_pts.Count == 0) return;
-        var pts = _pts.Select(p => new Point(X(p.At), Y(p.V))).ToList();
-        // revealed from the left as the chart opens
-        dc.PushClip(new RectangleGeometry(new Rect(0, 0, L + (W - L) * Motion.SpringAt(_intro), H)));
-        if (pts.Count > 1)
-        {
-            dc.DrawGeometry(Draw.Fade(_c, 0.3), null, Draw.Smooth(pts, 0.25, true, H - B));
-            var line = Draw.Smooth(pts, 0.25);
-            dc.DrawGeometry(null, Draw.Pen(_c, 10, 0.08), line);
-            dc.DrawGeometry(null, Draw.Pen(_c, 6, 0.15), line);
-            dc.DrawGeometry(null, Draw.Pen(_c, 2.5), line);
-        }
-        var symbols = pts.Count < 24;
-        for (var i = 0; i < pts.Count; i++)
-        {
-            if (!symbols && _hover != i) continue;
-            var r = _hover == i ? 6 : 3.5;
-            dc.DrawEllipse(Palette.Brush(_c), Draw.Pen(Palette.Surface, 2), pts[i], r, r);
-        }
-        dc.Pop();
-        if (_hover is { } h) dc.DrawLine(Draw.Pen(Palette.Muted, 1), new Point(pts[h].X, T), new Point(pts[h].X, H - B));
-    }
-}
-
-/// <summary>Minutes per day across the period, as small bars that grow in from the left (Spark in Analytics.tsx).</summary>
-public sealed class SparkBars : FrameworkElement
-{
-    private double[] _v = [];
-    private double _intro = 1;
-    private readonly Tween _tween;
-    public SparkBars() { Height = 26; Margin = new Thickness(0, 8, 0, 0); _tween = new Tween(1.4, p => { _intro = p; InvalidateVisual(); }); }
-    public void Set(double[] v, bool animate) { _v = v; if (animate) _tween.Start(); else InvalidateVisual(); }
-
-    protected override void OnRender(DrawingContext dc)
-    {
-        if (_v.Length == 0) return;
-        double W = ActualWidth, H = ActualHeight, max = Math.Max(1, _v.Max()), w = W / _v.Length;
-        for (var k = 0; k < _v.Length; k++)
-        {
-            var delay = 0.25 + k * (0.6 / _v.Length);
-            var p = Motion.SpringAt(Math.Clamp((_intro * 1.4 - delay) / 0.5, 0, 1));
-            if (p <= 0) continue;
-            var h = Math.Max(1, _v[k] / max * H) * p;
-            var c = _v[k] > 0 ? Palette.Frames : Palette.TickOff;
-            var a = _v[k] > 0 ? 0.45 + _v[k] / max * 0.55 : 1;
-            dc.DrawRoundedRectangle(Palette.Brush(c, a), null, new Rect(k * w + w * 0.15, H - h, Math.Max(1, w * 0.7), h), 0.6, 0.6);
-        }
     }
 }
 

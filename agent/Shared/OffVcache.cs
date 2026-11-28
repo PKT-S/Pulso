@@ -35,17 +35,27 @@ public static partial class OffVcache
         return mask;
     }
 
+    /// <summary>Puts another process (by handle with PROCESS_SET_LIMITED_INFORMATION) on the cores without V-Cache,
+    /// or back to all cores with <paramref name="off"/> = false. Returns whether Windows accepted it.</summary>
+    public static unsafe bool MoveOff(nint process, bool off)
+    {
+        var mask = Mask.Value;
+        if (mask == 0) return false;
+        if (!off) return SetProcessDefaultCpuSets(process, null, 0);
+        return SetCpuSets(process, mask);
+    }
+
     /// <summary>The process's default CPU Sets: the ids of the logical processors in <paramref name="mask"/> (group 0).</summary>
-    private static unsafe void SetCpuSets(nint process, ulong mask)
+    private static unsafe bool SetCpuSets(nint process, ulong mask)
     {
         uint len = 0;
         GetSystemCpuSetInformation(null, 0, ref len, process, 0);
-        if (len == 0 || len > 1 << 20) return;
+        if (len == 0 || len > 1 << 20) return false;
         var buf = new byte[len];
         var ids = new List<uint>();
         fixed (byte* p = buf)
         {
-            if (!GetSystemCpuSetInformation(p, len, ref len, process, 0)) return;
+            if (!GetSystemCpuSetInformation(p, len, ref len, process, 0)) return false;
             for (uint off = 0; off + 16 <= len;)
             {
                 var rec = p + off;
@@ -58,9 +68,9 @@ public static partial class OffVcache
                 off += size;
             }
         }
-        if (ids.Count == 0) return;
+        if (ids.Count == 0) return false;
         var arr = ids.ToArray();
-        fixed (uint* a = arr) SetProcessDefaultCpuSets(process, a, (uint)arr.Length);
+        fixed (uint* a = arr) return SetProcessDefaultCpuSets(process, a, (uint)arr.Length);
     }
 
     /// <summary>The logical processors outside the largest L3, when the L3s differ in size (0 otherwise).</summary>

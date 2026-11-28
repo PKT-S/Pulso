@@ -44,6 +44,19 @@ public sealed class Db : IDisposable
         AddColumn("samples", "game_ccd", "INTEGER");
         AddColumn("sessions", "game_ram_max", "REAL");
         AddColumn("sessions", "ram_max", "REAL");
+        // Stutter analysis v2 (2026-11-27): exact frame timings, drivers, other programs, the experiment.
+        foreach (var (c, t) in new[] { ("precise", "INTEGER"), ("cpu_busy", "REAL"), ("cpu_wait", "REAL"), ("gpu_busy", "REAL"), ("gpu_wait", "REAL"),
+                     ("mode", "INTEGER"), ("dpc_ms", "REAL"), ("dpc_driver", "TEXT"), ("overlap", "INTEGER"), ("cond", "INTEGER"), ("box", "BLOB") })
+            AddColumn("events", c, t);
+        AddColumn("samples", "cond", "INTEGER");
+        AddColumn("sessions", "composed", "REAL");
+        AddColumn("sessions", "sensor_duty", "REAL");
+        Exec("""
+            CREATE TABLE IF NOT EXISTS drivers(session_id INTEGER NOT NULL, name TEXT NOT NULL, count INTEGER, total_ms REAL, max_ms REAL, over1 INTEGER, over4 INTEGER);
+            CREATE INDEX IF NOT EXISTS drivers_session ON drivers(session_id);
+            CREATE TABLE IF NOT EXISTS procs(session_id INTEGER NOT NULL, name TEXT NOT NULL, normal REAL, at_stutters REAL, flagged INTEGER, stutters INTEGER);
+            CREATE INDEX IF NOT EXISTS procs_session ON procs(session_id);
+            """);
     }
 
     private void AddColumn(string table, string column, string type)

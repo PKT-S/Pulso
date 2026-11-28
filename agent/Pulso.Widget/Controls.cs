@@ -210,6 +210,18 @@ public sealed class GameChip : Border
             Text = g.Short, FontSize = size * 0.44, FontFamily = Palette.Sans, FontWeight = FontWeights.Bold, Foreground = Palette.Brush(g.Color),
             HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
         };
+        // the game's own icon in place of its initials, once it has loaded
+        if (g.HasIcon) _ = ShowIcon(g, size);
+    }
+
+    private async Task ShowIcon(GameInfo g, double size)
+    {
+        if (await History.Icon(g) is not { } icon) return;
+        var brush = new ImageBrush(icon) { Stretch = Stretch.Uniform };
+        RenderOptions.SetBitmapScalingMode(brush, BitmapScalingMode.HighQuality);
+        brush.Freeze();
+        Background = Brushes.Transparent; BorderBrush = null; BorderThickness = new Thickness(0);
+        Child = new Border { CornerRadius = new CornerRadius(size / 5), Background = brush };
     }
 }
 
@@ -244,7 +256,8 @@ public sealed class Kpi : Grid
         Delta.Visibility = Visibility.Collapsed;
     }
 
-    public void Set(double? v) => _count.Set(v);
+    /// <summary>Shows the value: counting up from zero, or with <paramref name="roll"/> rolling on from what it shows.</summary>
+    public void Set(double? v, bool roll = false) => _count.Set(v, !roll);
     public string DeltaText { set { Delta.Text = value; Delta.Visibility = value == "" ? Visibility.Collapsed : Visibility.Visible; } }
 }
 

@@ -174,7 +174,7 @@ function SessionView({ session, back, series }: { session: S; back: () => void; 
       <div className="title-row">
         <div>
           <h1 className="h1 flex items-center gap-4">
-            <GameChip short={g.short} id={g.id} size={36} />
+            <GameChip short={g.short} id={g.id} size={36} icon={g.icon} />
             <span className="grad-text" style={{ '--tone': gameColor(g.id) } as CSSProperties}>{g.name}</span>
           </h1>
           <p className="scope" style={{ margin: '6px 0 0' }}>{longDate(session.start)} · {clock(session.start)}–{clock(end)}</p>

@@ -51,7 +51,7 @@ public static class Program
 
 /// <summary>Position, size and options, kept per user in %LOCALAPPDATA%\Pulso\widget.json.</summary>
 /// <summary>Changed only to get a build Smart App Control lets load (it judges each new DLL on its own).</summary>
-internal static class Build { public static readonly int BuildSalt = 3; }
+internal static class Build { public static readonly int BuildSalt = 6; }
 
 public sealed class Settings
 {

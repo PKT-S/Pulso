@@ -69,8 +69,19 @@ public static class Synthetic
             var ms = Math.Round(26 + Math.Pow(r.NextDouble(), 2.5) * 70);
             var who = r.NextDouble() < 0.6 ? $" ({procs[r.Next(procs.Length)]} usaba {r.Next(25, 55)} % de un núcleo)" : "";
             var ping = s.Ping is not null && r.NextDouble() < 0.08;
-            events.Add(new StutterEvent(i, i * step + r.NextDouble() * step, ms, ping ? "Pico de ping" : "Pico de CPU",
-                ping ? $"el ping subió a {r.Next(90, 170)} ms" : $"el juego tardó {Palette.Num(ms - 0.4, 1)} ms en preparar el frame{who}"));
+            var kind = r.NextDouble();
+            var cause = ping ? "Pico de ping" : kind < 0.12 ? "Driver" : kind < 0.2 ? "Segundo plano" : kind < 0.26 ? "Cambio de presentación" : "Pico de CPU";
+            var dpc = cause == "Driver" ? 3 + r.NextDouble() * 6 : r.NextDouble() * 0.6;
+            events.Add(new StutterEvent(i, i * step + r.NextDouble() * step, ms, cause,
+                ping ? $"el ping subió a {r.Next(90, 170)} ms" : cause == "Driver" ? $"el driver de NVIDIA (nvlddmkm.sys) ocupó una CPU {Palette.Num(dpc, 1)} ms durante el frame"
+                : cause == "Segundo plano" ? $"{procs[r.Next(procs.Length)]} usaba {r.Next(40, 90)} % de un núcleo (lo normal en esta sesión, {r.Next(3, 12)} %)"
+                : cause == "Cambio de presentación" ? "Windows pasó a componer el juego: una ventana o un aviso encima, o dejó la pantalla completa"
+                : $"el juego tardó {Palette.Num(ms - 0.4, 1)} ms en preparar el frame; ningún driver ni otro programa destacaba")
+            {
+                Id = k + 1, Precise = true, CpuBusy = Math.Round(ms * (0.82 + r.NextDouble() * 0.15), 1), CpuWait = Math.Round(ms * 0.05, 1), GpuBusy = Math.Round(3 + r.NextDouble() * 2, 1),
+                DpcMs = Math.Round(dpc, 2), DpcDriver = "nvlddmkm.sys", Overlap = r.NextDouble() < 0.04 ? 1 : 0, HasBox = true,
+                Mode = cause == "Cambio de presentación" || i > n * 0.8 ? 2 : 1,
+            });
         }
         events.Sort((a, b) => a.T.CompareTo(b.T));
         double?[] Warm(double start, double max) => t.Select(sec => (double?)Math.Round(start + (max - start) * (1 - Math.Exp(-sec / 360)) + (r.NextDouble() - 0.5) * 1.2, 1)).ToArray();
@@ -85,6 +96,37 @@ public static class Synthetic
             Events = events,
         };
     }
+
+    /// <summary>A black box around a stutter: steady frames, the long one, a short dip after; drivers mostly quiet.</summary>
+    public static BoxData Box(long session, long ev)
+    {
+        var r = new Random((int)(session * 977 + ev));
+        var frames = new List<BoxFrame>();
+        double baseMs = 4.6, t = -2000;
+        var stutterMs = 26 + r.NextDouble() * 50;
+        var composedFrom = r.NextDouble() < 0.3 ? 400 + r.NextDouble() * 600 : double.NaN;
+        while (t < -0.01) { var ms = baseMs * (1 + (r.NextDouble() - 0.5) * 0.25); frames.Add(F(t - 0, ms)); t += ms; }
+        // align the stutter at 0
+        var shift = -t; frames = frames.Select(f => f with { T = f.T + shift }).ToList(); t = 0;
+        frames.Add(F(0, stutterMs)); t = stutterMs;
+        while (t < 2000) { var ms = baseMs * (t < 120 ? 1.6 : 1) * (1 + (r.NextDouble() - 0.5) * 0.25); frames.Add(F(t, ms)); t += ms; }
+        BoxFrame F(double at, double ms) => new(at, ms, ms * (0.78 + r.NextDouble() * 0.1), ms * 0.12, Math.Min(ms, 2.8 + r.NextDouble() * 0.8), !double.IsNaN(composedFrom) && at >= composedFrom ? 2 : 1);
+        var lane = Enumerable.Range(0, 400).Select(i => r.NextDouble() < 0.06 ? Math.Round(r.NextDouble() * 0.6, 2) : 0.02).ToArray();
+        for (var i = 198; i < 202; i++) lane[i] = Math.Round(0.3 + r.NextDouble() * (ev % 5 == 0 ? 6 : 0.8), 2);
+        return new BoxData(frames, -2000, 10, lane);
+    }
+
+    public static CausesData Causes(SessionRow s) => new(
+        [("nvlddmkm.sys", 90000, 1450, 0.82, 3), ("ndis.sys", 60000, 610, 0.41, 0), ("USBXHCI.SYS", 120000, 520, 0.12, 0), ("dxgkrnl.sys", 40000, 300, 0.2, 0), ("ACPI.sys", 2000, 90, 1.4, 2)],
+        [("chrome.exe", 11.2, 14.8, 4), ("Discord.exe", 4.1, 9.6, 6), ("Spotify.exe", 6.3, 6.9, 1), ("dwm.exe", 18.5, 19.2, 0), ("Pulso.Widget.exe", 31.0, 31.6, 0)],
+        0.012, 0.004, s.Minutes * 60, s.Stutters, 2);
+
+    public static PeriodCauses CausesFor(int days, string? exe) => new(
+        [("Pico de CPU", 412), ("Driver", 61), ("Segundo plano", 38), ("Cambio de presentación", 22), ("Pico de ping", 17)], 1180,
+        [("nvlddmkm.sys", 24.3, 0.91), ("ndis.sys", 9.8, 0.44)]);
+
+    public static ExperimentData Experiment() => new(true, 1, 184,
+        [("deadlock.exe", "Deadlock", [(0, 62, 131), (1, 58, 118), (2, 61, 96), (3, 57, 90)])]);
 
     public static List<Marks.Mark> Marks()
     {

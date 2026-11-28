@@ -26,7 +26,7 @@
     <!-- Smart App Control judges the exe by its bytes: no commit hash in its version (it would change with every
          commit), and a FileVersion it has accepted (change it, like BuildSalt, only if a build is blocked) -->
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
-    <FileVersion>1.0.0.1</FileVersion>
+    <FileVersion>1.0.0.2</FileVersion>
   </PropertyGroup>
 
   <ItemGroup>

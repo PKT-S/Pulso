@@ -264,6 +264,8 @@ body {
   display: inline-grid; place-items: center; font-size: 10.5px; font-weight: 700; flex: none; letter-spacing: .02em;
 }
 
+.game-icon { flex: none; object-fit: contain; display: inline-block; }
+
 /* Meter: a track at the true ratio, filled with the area's colour and a bright head */
 .meter { position: relative; height: 8px; border-radius: 999px; background: var(--raised); overflow: hidden; box-shadow: 0 1px 0 rgba(0, 0, 0, .4) inset; }
 .meter > span {

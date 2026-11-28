@@ -190,8 +190,15 @@ export function Gauge({ value, max, unit, label, color, warn, crit, decimals = 0
   );
 }
 
-export function GameChip({ short, id, size }: { short: string; id?: string; size?: number }) {
+/** A game's mark: its own icon when the agent has it (read from the game's exe), else its initials in its colour. */
+export function GameChip({ short, id, size, icon }: { short: string; id?: string; size?: number; icon?: boolean }) {
+  const [failed, setFailed] = useState(false);
   const style = { ...(id ? { '--g': gameColor(id) } : {}), ...(size ? { width: size, height: size, fontSize: size * 0.42, borderRadius: size / 4 } : {}) } as CSSProperties;
+  if (icon && id && !failed)
+    return (
+      <img className="game-icon" src={`/api/icons/${encodeURIComponent(id)}`} alt="" aria-hidden="true" draggable={false}
+        style={{ width: size ?? 24, height: size ?? 24, borderRadius: (size ?? 24) / 5 }} onError={() => setFailed(true)} />
+    );
   return <span className="mono-chip" aria-hidden="true" style={style}>{short}</span>;
 }
 

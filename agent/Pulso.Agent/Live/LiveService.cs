@@ -10,7 +10,7 @@ namespace Pulso.Agent.Live;
 /// The agent's heartbeat. Every 100 ms: frame statistics. Every second: sensors, game detection, a sample
 /// for the session being recorded. Publishes an immutable <see cref="LiveSnapshot"/> the WebSocket sends.
 /// </summary>
-public sealed class LiveService : BackgroundService
+public sealed partial class LiveService : BackgroundService
 {
     /// <summary>A foreground app presenting at least this rate, for this long, starts a session.</summary>
     private const double MinFps = 20;
@@ -25,9 +25,12 @@ public sealed class LiveService : BackgroundService
     private readonly MemoryMonitor _mem;
     private readonly DiskMonitor _disk;
     private readonly ProcessCpu _procs = new();
+    private readonly DpcMonitor _dpc;
+    private readonly Experiment _exp;
     private readonly CoreParking _parking = new();
     private readonly ILogger<LiveService> _log;
 
+    private readonly GameCatalog _games;
     private LiveSnapshot _current = new();
     private HwReading? _reading;
     private (double Ram, double Cpu) _self;
@@ -45,9 +48,11 @@ public sealed class LiveService : BackgroundService
     private readonly List<StutterEvent> _events = [];
     private long _eventId;
 
-    public LiveService(HardwareMonitor hw, FrameHub hub, NetworkMonitor net, SessionRecorder rec, PresentMonReader pm, MemoryMonitor mem, DiskMonitor disk, ILogger<LiveService> log)
+    public LiveService(HardwareMonitor hw, FrameHub hub, NetworkMonitor net, SessionRecorder rec, PresentMonReader pm, MemoryMonitor mem, DiskMonitor disk, GameCatalog games,
+                       DpcMonitor dpc, Experiment exp, ILogger<LiveService> log)
     {
-        _mem = mem; _disk = disk;
+        _mem = mem; _disk = disk; _games = games; _dpc = dpc; _exp = exp;
+        _procs.Scanned += _exp.Scanned;
         _hw = hw; _hub = hub; _net = net; _rec = rec; _pm = pm; _log = log;
         _hub.TrackedFrame += _rec.Frame;
         _hub.Stutter += OnStutter;
@@ -64,33 +69,59 @@ public sealed class LiveService : BackgroundService
         {
             try
             {
-                if (tick++ % 10 == 0) Slow();
+                if (tick % 10 == 0) Slow();
+                // Other programs' CPU, ~3 times a second while a game is tracked (for the stutters' "who was busy").
+                if (tick % 3 == 0 && _hub.TrackedPid != 0)
+                    using (AgentActivity.Time(AgentActivity.Scan)) _procs.Scan(_hub.TrackedPid);
+                tick++;
+                FinishStutters(false);
                 _stats = _hub.TrackedPid != 0 ? _hub.Compute() : null;
                 Publish();
             }
             catch (Exception e) { _log.LogWarning(e, "live tick failed"); }
             try { await timer.WaitForNextTickAsync(ct); } catch (OperationCanceledException) { break; }
         }
+        EndSession();
+        _exp.Dispose();
+        _dpc.Stop();
+    }
+
+    /// <summary>Saves the pending stutters and the session's driver and program totals, then closes the session.</summary>
+    private void EndSession()
+    {
+        FinishStutters(true);
+        if (_rec.Active)
+        {
+            var secs = (System.Diagnostics.Stopwatch.GetTimestamp() - _rec.StartQpc) / (double)System.Diagnostics.Stopwatch.Frequency;
+            double? duty = secs > 0 ? Math.Round(AgentActivity.Spent(AgentActivity.Sensors) / (double)System.Diagnostics.Stopwatch.Frequency / secs, 4) : null;
+            try { _rec.SaveCauses(_dpc.Totals(), _procs.Stats(), duty); } catch (Exception e) { _log.LogWarning(e, "causes not saved"); }
+        }
         _rec.End();
+        _exp.Tick(false);
     }
 
     private void Slow()
     {
-        _reading = _hw.Read();
+        _exp.Tick(_rec.Active);
+        var paused = _exp.PauseSensors;
+        _disk.PauseSmart = paused;
+        // In the experiment's "sensors paused" blocks the last reading stays on screen and nothing new is read.
+        if (!paused || _reading is null)
+            using (AgentActivity.Time(AgentActivity.Sensors)) _reading = _hw.Read();
         if (_reading is { } rd) FillCcds(rd.Cpu);
         _self = _procs.Self();
         Detect();
         try { _mem.Sample(_hub.TrackedPid, _reading?.Ram.Used); } catch (Exception e) { _log.LogDebug(e, "memory sample failed"); }
         try { _disk.Sample(_hub.TrackedPid); } catch (Exception e) { _log.LogDebug(e, "disk sample failed"); }
-        if (_gamePid != 0 && DateTime.UtcNow.Second % 2 == 0) _procs.Sample(_gamePid);
 
         if (_rec.Active)
         {
             var s = _stats;
             var r = _reading;
             var m = _mem.Current;
+            if (paused) r = null; // nothing measured: no stale values in the recording
             _rec.Sample(s?.Fps, s?.Frametime, s?.Low1, r?.Gpu.Temp, r?.Cpu.Temp, r?.Gpu.Load, r?.Gpu.Power, _net.CurrentPing, _net.Server?.ToString(),
-                m.Game?.Gb, m.Game?.HardFaults, m.Used, r?.Cpu.CcdLoad, r?.Cpu.OtherParked, r?.Cpu.GameCcd);
+                m.Game?.Gb, m.Game?.HardFaults, m.Used, r?.Cpu.CcdLoad, r?.Cpu.OtherParked, r?.Cpu.GameCcd, _exp.Condition);
         }
     }
 
@@ -129,7 +160,7 @@ public sealed class LiveService : BackgroundService
             if (!Win32.IsAlive(_gamePid) || now - _lastFrames > NoFramesEnd)
             {
                 _log.LogInformation("Game ended: {Name}", _gameName);
-                _rec.End();
+                EndSession();
                 _gamePid = 0;
                 Untrack();
             }
@@ -149,9 +180,10 @@ public sealed class LiveService : BackgroundService
                 _candidateSince = now;
                 _candidateSeen = now;
                 _hub.Track(fg); // show it live straight away, record once confirmed
+                _dpc.Start();
                 _net.SetGame(fg);
                 _gameExe = r.App;
-                _gameName = Win32.FriendlyName(r.App, Win32.ImagePath(fg));
+                _gameName = _games.Learn(r.App, Win32.ImagePath(fg));
                 _log.LogInformation("Candidate: {Name} ({Exe}, pid {Pid}, {Fps:0} fps)", _gameName, r.App, fg, r.Fps);
             }
             else if (now - _candidateSince >= Confirm)
@@ -159,6 +191,9 @@ public sealed class LiveService : BackgroundService
                 _gamePid = fg;
                 _lastFrames = now;
                 _rec.Start(_gameExe, _gameName, _reading?.Gpu.Driver);
+                _dpc.ResetTotals();
+                _procs.Reset();
+                AgentActivity.Reset();
             }
         }
         // Loading screens and alt-tab pause presenting: only drop a candidate after 5 s without frames.
@@ -173,6 +208,8 @@ public sealed class LiveService : BackgroundService
     {
         _candidatePid = 0;
         _hub.Track(0);
+        _dpc.Stop();
+        lock (_pendLock) _pending.Clear();
         _net.SetGame(0);
         lock (_evLock) _events.Clear();
     }
@@ -180,76 +217,6 @@ public sealed class LiveService : BackgroundService
     private static bool IsGame(string exe, bool fullscreen) =>
         Options.Forced.Contains(exe) ||
         !Win32.NotGames.Contains(exe) && (fullscreen || Win32.KnownGames.ContainsKey(exe.ToLowerInvariant()) || Options.ExtraGames.Contains(exe));
-
-    /// <summary>Puts a cause on a stutter from what else happened at that moment. Runs on PresentMon's thread.</summary>
-    private void OnStutter(double ms, double? gpuBusy, double? cpuBusy)
-    {
-        string cause, detail;
-        var ping = _net.CurrentPing;
-        var median = _net.RecentMedian();
-        var top = _procs.Top;
-        var gpu = _reading?.Gpu;
-        var server = _net.Server?.ToString() ?? "1.1.1.1";
-
-        if (median is { } m && (ping is null || ping > m * 2 && ping > m + 30))
-        {
-            cause = "Pico de ping";
-            detail = ping is null ? $"ping perdido con {server}" : $"{ping:0} ms con {server} (normal {m:0} ms)";
-        }
-        else if (gpuBusy is { } g && g >= ms * 0.8)
-        {
-            cause = "Pico de GPU";
-            detail = $"la GPU tardó {g:0.#} ms en ese frame";
-        }
-        else if (cpuBusy is { } c && c >= ms * 0.8)
-        {
-            cause = "Pico de CPU";
-            detail = $"el juego tardó {c:0.#} ms en preparar el frame"
-                     + (top is { PctOfCore: >= 25 } bg ? $" ({bg.Name} usaba {bg.PctOfCore:0} % de un núcleo)" : "");
-        }
-        else if (top is { PctOfCore: >= 25 } t)
-        {
-            cause = "Segundo plano";
-            detail = $"{t.Name} · {t.PctOfCore:0} % de un núcleo";
-        }
-        else if (gpu is { Vram: { } v, VramTotal: { } vt } && vt > 0 && v / vt >= 0.95)
-        {
-            cause = $"VRAM al {v / vt * 100:0} %";
-            detail = $"{v:0.0} de {vt:0} GB";
-        }
-        else if (_mem.GameHardFaults is >= 300 and var hf)
-        {
-            // Paging from disk is either memory pressure (RAM nearly full) or the game streaming its own files.
-            var mem = _mem.Current;
-            var tight = mem is { Available: { } av, Total: { } tot } && tot > 0 && av / tot < 0.15
-                        || mem is { Commit: { } cm, CommitLimit: { } cl } && cl > 0 && cm / cl > 0.9;
-            if (tight)
-            {
-                var other = _mem.TopOther;
-                cause = "Falta de RAM";
-                detail = $"el juego leía {hf:0} páginas/s del disco y quedaban {mem.Available:0.0} GB libres"
-                         + (other is { Gb: >= 1 } o ? $" ({o.Name} ocupaba {o.Gb:0.0} GB)" : "");
-            }
-            else
-            {
-                cause = "Carga desde disco";
-                detail = $"el juego leía {hf:0} páginas/s de sus archivos (sobraba RAM): carga de zona o streaming";
-            }
-        }
-        else
-        {
-            cause = "Sin causa clara";
-            detail = "CPU, GPU y red normales: carga de datos o compilación de shaders";
-        }
-
-        var ev = new StutterEvent { Id = Interlocked.Increment(ref _eventId), At = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), Ms = Math.Round(ms), Cause = cause, Detail = detail };
-        lock (_evLock)
-        {
-            _events.Insert(0, ev);
-            if (_events.Count > 20) _events.RemoveAt(_events.Count - 1);
-        }
-        _rec.Stutter(ms, cause, detail);
-    }
 
     private void Publish()
     {
@@ -279,7 +246,9 @@ public sealed class LiveService : BackgroundService
             Fps = Round(s?.Fps, 1), Low1 = Round(s?.Low1, 1), Low01 = Round(s?.Low01, 1), Frametime = Round(s?.Frametime, 3),
             GpuBusy = Round(s?.GpuBusy, 3), Latency = Round(s?.Latency, 2), Pacing = Round(s?.Pacing, 4),
             Gpu = r?.Gpu ?? new GpuInfo(), Cpu = cpu, Ram = _mem.Current, Disk = _disk.Current, Net = net,
-            Agent = new AgentInfo { Ram = _self.Ram, Cpu = _self.Cpu, Elevated = HardwareMonitor.IsElevated, PawnIo = HardwareMonitor.PawnIoInstalled, PresentMon = _pm.Status },
+            Agent = new AgentInfo { Ram = _self.Ram, Cpu = _self.Cpu, Elevated = HardwareMonitor.IsElevated, PawnIo = HardwareMonitor.PawnIoInstalled, PresentMon = _pm.Status,
+                                    Drivers = _dpc.Status, PreciseTimes = _hub.Last.Precise },
+            Experiment = new ExperimentInfo { On = _exp.On, Condition = _exp.Condition, SecondsLeft = _exp.SecondsLeft },
             Events = events,
             Stutters60 = last60,
         };

@@ -194,7 +194,7 @@ public sealed partial class WidgetWindow : Window
         // the red edge belongs to the live view: not over «Análisis» or a session
         if (s is { LastEventId: > 0 } && _lastEvent >= 0 && s.LastEventId != _lastEvent && _page == PageKind.Live) Flash();
         if (s is not null) _lastEvent = s.LastEventId;
-        if (_mode == Mode.Full) { if (_page == PageKind.Live) _full.Update(s ?? new Snapshot()); return; }
+        if (_mode == Mode.Full) { if (_page == PageKind.Live) _full.Update(s ?? new Snapshot()); else if (_page == PageKind.Analysis) _analysis?.Live(s); return; }
         if (_bar is not null) _bar.ChartOn = s?.Game is not null;
         if (_framesRow is { } fr)
         {
@@ -218,7 +218,7 @@ public sealed partial class WidgetWindow : Window
         }
         else
         {
-            _sub.Text = g is null ? "Esperando un juego" : (s!.Recording ? "Grabando sesión" : "Juego detectado")
+            _sub.Text = g is null ? "Esperando un juego" : (s!.Recording ? "Grabando sesión" + (ExperimentText.Of(s.Raw) is { } ex ? $" · {ex}" : "") : "Juego detectado")
                 + (s!.Stutters60 > 0 ? $" · {s.Stutters60} {(s.Stutters60 == 1 ? "tirón" : "tirones")} en el último minuto" : "");
             _sub.Foreground = Palette.Brush(Palette.Muted);
         }

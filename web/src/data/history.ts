@@ -11,6 +11,8 @@ export interface Game {
   id: GameId;
   name: string;
   short: string;
+  /** The agent has its icon, read from the game's exe (/api/icons/{id}). */
+  icon?: boolean;
   online: boolean;
   fps: number;
   low: number;
@@ -346,7 +348,7 @@ export function gameAverages(game: GameId, excludeId: string) {
 interface ApiSession {
   id: number; exe: string; name: string; start: number; minutes: number; fps: number | null; low: number | null;
   low01: number | null; gpuMax: number | null; cpuMax: number | null; ping: number | null; stutters: number;
-  server: string | null; driver: string | null; gameRamMax?: number | null; ramMax?: number | null;
+  server: string | null; driver: string | null; gameRamMax?: number | null; ramMax?: number | null; icon?: boolean;
 }
 
 function initials(name: string) {
@@ -370,7 +372,7 @@ export async function loadAgentHistory() {
   for (const r of rows) {
     const id = r.exe.toLowerCase();
     games.set(id, {
-      id, name: r.name, short: initials(r.name), online: r.ping != null || (games.get(id)?.online ?? false),
+      id, name: r.name, short: initials(r.name), icon: r.icon === true || games.get(id)?.icon === true, online: r.ping != null || (games.get(id)?.online ?? false),
       fps: 0, low: 0, ping: null, gpuTemp: 0, cpuTemp: 0, minutes: [0, 0], stutterPerHour: 0,
     });
   }

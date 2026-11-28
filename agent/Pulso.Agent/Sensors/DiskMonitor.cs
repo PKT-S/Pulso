@@ -35,6 +35,8 @@ public sealed partial class DiskMonitor : IDisposable
     // SMART (LibreHardwareMonitor), opened in the background
     private Computer? _smart;
     private volatile bool _smartBusy;
+    /// <summary>The stutter experiment pauses SMART reads in some blocks.</summary>
+    public bool PauseSmart { get; set; }
     private bool _smartOff;
     private long _smartNext;
     private readonly Dictionary<int, Health> _health = new();
@@ -149,11 +151,15 @@ public sealed partial class DiskMonitor : IDisposable
 
         // SMART: the disk on screen, every 10 s, off the live loop
         var tick = Environment.TickCount64;
-        if (_smart is { } smart && !_smartOff && !_smartBusy && tick >= _smartNext)
+        if (_smart is { } smart && !_smartOff && !_smartBusy && !PauseSmart && tick >= _smartNext)
         {
             _smartNext = tick + 10_000;
             _smartBusy = true;
-            Task.Run(() => { try { ReadSmart(smart, num); } finally { _smartBusy = false; } });
+            Task.Run(() =>
+            {
+                try { using (Live.AgentActivity.Time(Live.AgentActivity.Smart)) ReadSmart(smart, num); }
+                finally { _smartBusy = false; }
+            });
         }
         lock (_lock)
         {

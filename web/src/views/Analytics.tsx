@@ -257,7 +257,7 @@ export function Analytics({ openSession }: { openSession: (id: string) => void }
                   <button type="button" onClick={() => setPicked(g.game.id)} aria-pressed={active}
                     className="w-full text-left rank-row" style={{ background: active ? 'color-mix(in srgb, var(--g) 9%, transparent)' : 'none', border: 0, padding: '8px 10px', margin: '0 -10px', width: 'calc(100% + 20px)', borderRadius: 8, cursor: 'pointer', color: 'inherit', font: 'inherit', transition: 'background .3s' }}>
                     <div className="flex items-center gap-3">
-                      <GameChip short={g.game.short} id={g.game.id} />
+                      <GameChip short={g.game.short} id={g.game.id} icon={g.game.icon} />
                       <span className="relative truncate" style={{ color: active ? 'var(--text)' : 'var(--soft)', fontWeight: active ? 600 : 400 }}>
                         {g.game.name}
                       </span>
@@ -318,7 +318,7 @@ export function Analytics({ openSession }: { openSession: (id: string) => void }
               <li key={s.id}>
                 <button type="button" className="srow" onClick={() => openSession(s.id)}>
                   <span className="flex items-center gap-2">
-                    <GameChip short={gameById[s.game].short} id={s.game} />
+                    <GameChip short={gameById[s.game].short} id={s.game} icon={gameById[s.game].icon} />
                     <span style={{ color: 'var(--text)' }} className="truncate">{gameById[s.game].name}</span>
                     <span className="ml-auto num" style={{ color: 'var(--text)' }}>{duration(s.minutes)}</span>
                   </span>
@@ -343,7 +343,7 @@ export function Analytics({ openSession }: { openSession: (id: string) => void }
                     initial={calm ? false : { opacity: 0, x: -8 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0 }}
                     transition={{ duration: 0.3, delay: calm ? 0 : Math.min(i, 12) * 0.025 }}>
                     <td className="num">{isoDate(s.start)} <span className="label">{clock(s.start)}</span></td>
-                    <td className="id"><span className="flex items-center gap-2"><GameChip short={gameById[s.game].short} id={s.game} />{gameById[s.game].name}</span></td>
+                    <td className="id"><span className="flex items-center gap-2"><GameChip short={gameById[s.game].short} id={s.game} icon={gameById[s.game].icon} />{gameById[s.game].name}</span></td>
                     <td className="r num">{duration(s.minutes)}</td>
                     <td className="r num" style={{ color: 'var(--text)' }}>{num(s.fps)}</td>
                     <td className="r num">{num(s.low)}</td>

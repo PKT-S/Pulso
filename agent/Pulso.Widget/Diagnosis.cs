@@ -22,7 +22,7 @@ public static partial class Diagnosis
     [GeneratedRegex(@"\(([^()\s]+?\.exe) usaba (\d+) %")]
     private static partial Regex BusyRx();
 
-    public static Result Of(SessionRow s, SeriesData d, History.Averages? avg, List<double> marks)
+    public static Result Of(SessionRow s, SeriesData d, History.Averages? avg, List<double> marks, double? composed = null)
     {
         var items = new List<Item>();
         var tryList = new List<string>();
@@ -61,6 +61,21 @@ public static partial class Diagnosis
             items.Add(new(kind, "Tirones", text, worst?.T));
         }
 
+        // ---- how Windows showed the game: composed (something over it) against the game alone on the screen
+        var precise = d.Events.Where(e => e.Precise && e.Ms < 500 && e.Mode > 0).ToList();
+        if (composed is { } comp && comp > 0.001 && comp < 0.999 && precise.Count >= 20 && s.Minutes > 0)
+        {
+            var nc = precise.Count(e => e.Mode == 2);
+            double rc = nc / (s.Minutes * comp), rf = (precise.Count - nc) / (s.Minutes * (1 - comp));
+            if (nc >= 10 && rc >= 2 * Math.Max(rf, 0.05))
+            {
+                items.Add(new(Kind.Bad, "Presentación",
+                    $"Windows compuso el juego el {Pct(comp)} del tiempo (algo encima de él, o sin pantalla completa) y ahí hubo {Palette.Num(rc, 1)} tirones por minuto, " +
+                    $"frente a {Palette.Num(rf, 1)} con la pantalla para él solo: {nc} de los {precise.Count} tirones."));
+                tryList.Add("Busca qué se pone encima del juego: superposiciones (Discord, Steam, NVIDIA, Xbox Game Bar), avisos de Windows o el modo ventana sin bordes.");
+            }
+        }
+
         // ---- what kind of stutter
         if (d.Events.Count > 0)
         {
@@ -69,7 +84,12 @@ public static partial class Diagnosis
             var share = (double)top.Count() / d.Events.Count;
             var what = top.Key switch
             {
+                "Pico de CPU" when d.Events.Any(e => e.Precise) => "el propio juego tardó en preparar el frame, sin ningún driver ni programa por encima de lo normal en ese momento",
                 "Pico de CPU" => "el juego tardó en preparar el frame y la GPU se quedó esperando: el freno está en el lado del procesador",
+                "Driver" => "un driver tuvo ocupada una CPU durante el frame (DPC o interrupción)",
+                "Cambio de presentación" => "Windows cambió cómo muestra el juego (una ventana o un aviso encima, o salir de pantalla completa)",
+                "Espera al presentar" => "el juego esperó a que Windows aceptara el frame",
+                "Segundo plano" => "otro programa usaba mucha más CPU de lo normal justo entonces",
                 "Pico de GPU" => "la GPU tardó en dibujar el frame",
                 "Pico de ping" => "la red: el ping se disparó",
                 var k when k.StartsWith("Carga", StringComparison.OrdinalIgnoreCase) => "cargas del juego (lectura de disco)",

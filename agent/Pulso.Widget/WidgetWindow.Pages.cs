@@ -82,6 +82,7 @@ public sealed partial class WidgetWindow : INav
         _back.Clear();
         Show(_analysis, PageKind.Analysis);
         _analysis.Reload();
+        _analysis.Live(_last);
     }
 
     public void Session(SessionRow s)
@@ -108,7 +109,7 @@ public sealed partial class WidgetWindow : INav
     /// <summary>Back one page (Esc, or a page's back button).</summary>
     public void Back()
     {
-        if (_back.Count > 0) { var p = _back.Pop()(); Show(p, p is AnalysisView ? PageKind.Analysis : p is SessionView ? PageKind.Session : PageKind.Compare); return; }
+        if (_back.Count > 0) { var p = _back.Pop()(); Show(p, p is AnalysisView ? PageKind.Analysis : p is SessionView ? PageKind.Session : PageKind.Compare); (p as AnalysisView)?.Live(_last); return; }
         if (_page != PageKind.Analysis) Analysis(); else Live();
     }
 

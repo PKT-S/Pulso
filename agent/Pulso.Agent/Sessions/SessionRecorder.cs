@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.IO.Compression;
 using Pulso.Agent.Storage;
 
@@ -15,7 +16,8 @@ public sealed class SessionRecorder(Db db, ILogger<SessionRecorder> log)
 
     private readonly object _lock = new();
     private long _id;
-    private long _startMs;
+    private long _startMs, _startQpc;
+    private long _composed;
     private readonly long[] _hist = new long[Bins];
     private readonly List<double> _overflow = [];
     private long _frames;
@@ -30,6 +32,8 @@ public sealed class SessionRecorder(Db db, ILogger<SessionRecorder> log)
 
     public long SessionId { get { lock (_lock) return _id; } }
     public long StartMs { get { lock (_lock) return _startMs; } }
+    /// <summary>Session start on the Stopwatch clock (stutter times are placed with it).</summary>
+    public long StartQpc { get { lock (_lock) return _startQpc; } }
     public bool Active { get { lock (_lock) return _id != 0; } }
 
     public void Start(string exe, string name, string? driver)
@@ -38,22 +42,25 @@ public sealed class SessionRecorder(Db db, ILogger<SessionRecorder> log)
         {
             if (_id != 0) return;
             _startMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            _startQpc = Stopwatch.GetTimestamp();
+            _composed = 0;
             _id = db.Insert("INSERT INTO sessions(exe, game, start_ms, driver) VALUES ($e, $g, $s, $d)",
                 ("$e", exe), ("$g", name), ("$s", _startMs), ("$d", driver));
             Array.Clear(_hist);
             _overflow.Clear();
-            _frames = 0; _ftSum = 0; _stutters = 0; _chunk.Clear(); _chunkT0 = 0;
+            _frames = 0; _ftSum = 0; _stutters = 0; _boxes = 0; _chunk.Clear(); _chunkT0 = 0;
             _gpuMax = _cpuMax = _gameRamMax = _ramMax = null; _pingSum = 0; _pingN = 0; _server = null; _driver = driver;
         }
         log.LogInformation("Session started: {Name} ({Exe})", name, exe);
     }
 
-    public void Frame(double ms)
+    public void Frame(double ms, byte mode)
     {
         lock (_lock)
         {
             if (_id == 0) return;
             _frames++;
+            if (mode == 2) _composed++;
             _ftSum += ms;
             var b = (int)(ms / BinMs);
             if (b < Bins) _hist[b]++; else _overflow.Add(ms);
@@ -63,7 +70,7 @@ public sealed class SessionRecorder(Db db, ILogger<SessionRecorder> log)
 
     public void Sample(double? fps, double? ft, double? low1, double? gpuTemp, double? cpuTemp, double? gpuLoad, double? gpuPower, double? ping, string? server,
                        double? gameRam = null, double? gameHf = null, double? ramUsed = null,
-                       double[]? ccdLoad = null, double? otherParked = null, int? gameCcd = null)
+                       double[]? ccdLoad = null, double? otherParked = null, int? gameCcd = null, int? cond = null)
     {
         lock (_lock)
         {
@@ -76,14 +83,14 @@ public sealed class SessionRecorder(Db db, ILogger<SessionRecorder> log)
             if (server is not null && ping is { } p) { _pingSum += p; _pingN++; _server = server; }
             db.Exec("""
                 INSERT OR REPLACE INTO samples(session_id, t, fps, ft, low1, gpu_temp, cpu_temp, gpu_load, gpu_power, ping, game_ram, game_hf, ram_used,
-                                               ccd0_load, ccd1_load, other_parked, game_ccd)
-                VALUES ($id, $t, $fps, $ft, $low, $gt, $ct, $gl, $gp, $ping, $gr, $hf, $ru, $c0, $c1, $op, $gc)
+                                               ccd0_load, ccd1_load, other_parked, game_ccd, cond)
+                VALUES ($id, $t, $fps, $ft, $low, $gt, $ct, $gl, $gp, $ping, $gr, $hf, $ru, $c0, $c1, $op, $gc, $cond)
                 """,
                 ("$id", _id), ("$t", t), ("$fps", R(fps)), ("$ft", R(ft)), ("$low", R(low1)), ("$gt", R(gpuTemp)), ("$ct", R(cpuTemp)),
                 ("$gl", R(gpuLoad)), ("$gp", R(gpuPower)), ("$ping", server is null ? null : R(ping)),
                 ("$gr", R(gameRam)), ("$hf", R(gameHf)), ("$ru", R(ramUsed)),
                 ("$c0", R(ccdLoad is { Length: 2 } ? ccdLoad[0] : null)), ("$c1", R(ccdLoad is { Length: 2 } ? ccdLoad[1] : null)),
-                ("$op", R(otherParked)), ("$gc", gameCcd));
+                ("$op", R(otherParked)), ("$gc", gameCcd), ("$cond", cond));
             if (_chunk.Count > 0 && t - _chunkT0 >= 10) FlushChunk(t);
         }
     }
@@ -101,14 +108,52 @@ public sealed class SessionRecorder(Db db, ILogger<SessionRecorder> log)
         _chunkT0 = t;
     }
 
-    public void Stutter(double ms, string cause, string detail)
+    /// <summary>One analysed stutter. Qpc = when its frame started (Stopwatch clock).</summary>
+    public sealed record StutterRow(long Qpc, bool Precise, double Ms, string Cause, string Detail, double? CpuBusy, double? CpuWait,
+                                    double? GpuBusy, double? GpuWait, int Mode, double? DpcMs, string? DpcDriver, int Overlap, int? Cond, byte[]? Box);
+
+    private int _boxes;
+    /// <summary>At most this many black boxes per session (≈ 5 KB each).</summary>
+    public const int MaxBoxes = 600;
+
+    public bool WantsBox { get { lock (_lock) return _id != 0 && _boxes < MaxBoxes; } }
+
+    public void Stutter(StutterRow r)
+    {
+        lock (_lock)
+        {
+            if (_id == 0 || r.Qpc < _startQpc) return;
+            _stutters++;
+            if (r.Box is not null) _boxes++;
+            var t = (r.Qpc - _startQpc) / (double)Stopwatch.Frequency;
+            db.Exec("""
+                INSERT INTO events(session_id, t, ms, cause, detail, precise, cpu_busy, cpu_wait, gpu_busy, gpu_wait, mode, dpc_ms, dpc_driver, overlap, cond, box)
+                VALUES ($id, $t, $ms, $c, $d, $p, $cb, $cw, $gb, $gw, $m, $dm, $dd, $o, $cond, $box)
+                """,
+                ("$id", _id), ("$t", Math.Round(t, 3)), ("$ms", Math.Round(r.Ms, 1)), ("$c", r.Cause), ("$d", r.Detail), ("$p", r.Precise ? 1 : 0),
+                ("$cb", R(r.CpuBusy)), ("$cw", R(r.CpuWait)), ("$gb", R(r.GpuBusy)), ("$gw", R(r.GpuWait)), ("$m", r.Mode),
+                ("$dm", R(r.DpcMs)), ("$dd", r.DpcDriver), ("$o", r.Overlap), ("$cond", r.Cond), ("$box", r.Box));
+        }
+    }
+
+    /// <summary>What drivers and other programs did over the session; written once, when it ends.</summary>
+    public void SaveCauses(List<(string Driver, Sensors.DpcMonitor.Agg Agg)> drivers, List<Games.ProcessCpu.ProcStat> procs, double? sensorDuty)
     {
         lock (_lock)
         {
             if (_id == 0) return;
-            _stutters++;
-            var t = (DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - _startMs) / 1000.0;
-            db.Exec("INSERT INTO events VALUES ($id, $t, $ms, $c, $d)", ("$id", _id), ("$t", t), ("$ms", Math.Round(ms, 1)), ("$c", cause), ("$d", detail));
+            var id = _id;
+            db.Batch(exec =>
+            {
+                foreach (var (d, a) in drivers.Take(40))
+                    exec("INSERT INTO drivers VALUES ($id, $n, $c, $t, $m, $o1, $o4)",
+                        [("$id", id), ("$n", d), ("$c", a.Count), ("$t", Math.Round(a.TotalMs, 1)), ("$m", Math.Round(a.MaxMs, 3)), ("$o1", a.Over1), ("$o4", a.Over4)]);
+                foreach (var p in procs)
+                    exec("INSERT INTO procs VALUES ($id, $n, $nm, $a, $f, $s)",
+                        [("$id", id), ("$n", p.Name), ("$nm", p.Normal), ("$a", p.AtStutters), ("$f", p.Flagged), ("$s", p.Stutters)]);
+                exec("UPDATE sessions SET composed=$c, sensor_duty=$d WHERE id=$id",
+                    [("$c", _frames > 0 ? Math.Round((double)_composed / _frames, 4) : null), ("$d", sensorDuty), ("$id", id)]);
+            });
         }
     }
 
@@ -166,7 +211,7 @@ public sealed class SessionRecorder(Db db, ILogger<SessionRecorder> log)
 
     private void Delete(long id) => db.Batch(exec =>
     {
-        foreach (var t in new[] { "samples", "events", "frame_chunks" }) exec($"DELETE FROM {t} WHERE session_id=$id", [("$id", id)]);
+        foreach (var t in new[] { "samples", "events", "frame_chunks", "drivers", "procs" }) exec($"DELETE FROM {t} WHERE session_id=$id", [("$id", id)]);
         exec("DELETE FROM sessions WHERE id=$id", [("$id", id)]);
     });
 
