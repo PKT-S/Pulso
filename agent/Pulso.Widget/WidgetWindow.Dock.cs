@@ -85,7 +85,8 @@ public sealed partial class WidgetWindow
                 finally { _docking = false; }
                 (_current as SettingsView)?.Placed();
             }
-            if (_hidden > 0) Move(); else Unseen(Move);
+            // inside a change under way it moves at once (never queued in place of a placement still to come)
+            if (_busy || _hidden > 0) Move(); else Unseen(Move);
         }
     }
 
@@ -96,33 +97,47 @@ public sealed partial class WidgetWindow
     /// <summary>Changes place or size out of sight: the window fades out, is cloaked (DWM stops showing it, nothing
     /// else about it changes), moved, and fades in once it has drawn a few frames at its new size, so none of the
     /// in-between frames (stretched or black while WPF catches up) reach the screen, and it never just blinks.</summary>
+    /// <remarks>One change at a time, in the order asked: a change asked while another is under way waits for it, and
+    /// while several wait only the last one counts (two quick clicks on the picker end where the second one said). Each
+    /// change runs whole, its follow-up (<see cref="_afterUnseen"/>) included, before the next starts.</remarks>
     private async void Unseen(Action change)
     {
         if (Hwnd == 0) { change(); return; }
-        var outer = _hidden == 0 && _fades == 0; // the first of overlapping changes fades; the others ride along
+        _next = change;
+        if (_busy) return; // the one under way picks it up
+        _busy = true;
         try
         {
-            if (outer) { _fades++; await FadeTo(1, 0, 0.12); }
+            await FadeTo(1, 0, 0.12);
             Cloak(true);
             try
             {
-                change();
-                await Dispatcher.InvokeAsync(() => { }, System.Windows.Threading.DispatcherPriority.Background);
-                if (_afterUnseen is { } after) { _afterUnseen = null; after(); }
-                await Dispatcher.InvokeAsync(() => { }, System.Windows.Threading.DispatcherPriority.Background);
-                await Frames(3);
+                while (_next is { } c)
+                {
+                    _next = null;
+                    _afterUnseen = null;
+                    c();
+                    await Dispatcher.InvokeAsync(() => { }, System.Windows.Threading.DispatcherPriority.Background);
+                    if (_afterUnseen is { } after) { _afterUnseen = null; after(); }
+                    await Dispatcher.InvokeAsync(() => { }, System.Windows.Threading.DispatcherPriority.Background);
+                    if (_next is null) await Frames(3);
+                }
             }
             catch (Exception e) { Tr($"unseen: {e.Message}"); }
             finally { Cloak(false); }
-            if (outer && _hidden == 0) await FadeTo(0, 1, 0.22);
+            await FadeTo(0, 1, 0.22);
         }
+        catch (Exception e) { Tr($"unseen: {e.Message}"); }
         finally
         {
-            if (outer) { _fades--; Veil(1); ApplyExStyle(); } // back to the chosen opacity (and not layered when opaque)
+            _busy = false;
+            Veil(1); ApplyExStyle(); // back to the chosen opacity (and not layered when opaque)
+            if (_next is { } late) { _next = null; Unseen(late); } // asked while it faded back in
         }
     }
 
-    private int _fades;
+    private Action? _next;
+    private bool _busy;
 
     /// <summary>Fades the whole window (its alpha, on top of the chosen opacity) at the screen's refresh rate:
     /// out speeding up, in with the dashboard's spring.</summary>
