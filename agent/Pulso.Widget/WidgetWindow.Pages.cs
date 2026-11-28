@@ -49,7 +49,10 @@ public sealed partial class WidgetWindow : INav
             {
                 await Task.Delay(TimeSpan.FromSeconds(double.TryParse(Environment.GetEnvironmentVariable("PULSO_WIDGET_SNAP_DELAY"), out var dl) ? dl : 9));
                 System.Windows.Media.Imaging.BitmapSource bmp;
-                if (_page != PageKind.Live && _current is { } pg) bmp = pg.Picture();
+                // PULSO_WIDGET_SNAP_PART=menu|place: the right-click menu (and its alerts submenu) or the placement panel,
+                // drawn without opening them on screen
+                if (Environment.GetEnvironmentVariable("PULSO_WIDGET_SNAP_PART") is { Length: > 0 } part) bmp = SnapPart(part);
+                else if (_page != PageKind.Live && _current is { } pg) bmp = pg.Picture();
                 else
                 {
                     var el = (FrameworkElement)Content;
@@ -122,6 +125,49 @@ public sealed partial class WidgetWindow : INav
         _welcomeShown = true;
         if (!_set.WelcomeSeen) { _set.WelcomeSeen = true; _set.Save(); } // shown by itself once, however it is left
         Show(new WelcomeView(this, _last, _markKey, Live), PageKind.Welcome);
+    }
+
+    /// <summary>Test aid: the menu or the placement panel drawn on the app's ground, off screen.</summary>
+    private System.Windows.Media.Imaging.BitmapSource SnapPart(string part)
+    {
+        var parts = new List<FrameworkElement>();
+        if (part == "place")
+        {
+            GetWindowRect(Hwnd, out var now);
+            var screens = Screens();
+            for (var i = 0; i < screens.Count; i++) parts.Add(PlacerPanel(screens, i, now, _ => { }));
+        }
+        else
+        {
+            var menu = MenuStyle.Menu();
+            FillMenu(menu);
+            parts.Add(menu);
+            // each submenu as its own panel beside the menu
+            foreach (var sub in menu.Items.OfType<MenuItem>().Where(m => m.Items.Count > 0).ToList())
+            {
+                var m = MenuStyle.Menu();
+                var items = sub.Items.Cast<object>().ToList();
+                sub.Items.Clear();
+                foreach (var i in items) m.Items.Add(i);
+                parts.Add(m);
+            }
+        }
+        // a context menu cannot have a parent: each part is laid out on its own and drawn side by side
+        double x = 16, hMax = 0;
+        foreach (var p in parts) { p.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity)); p.Arrange(new Rect(p.DesiredSize)); p.UpdateLayout(); hMax = Math.Max(hMax, p.ActualHeight); }
+        var dv = new System.Windows.Media.DrawingVisual();
+        using (var dc = dv.RenderOpen())
+        {
+            dc.DrawRectangle(Palette.Brush(Palette.Ground), null, new Rect(0, 0, parts.Sum(p => p.ActualWidth + 16) + 16, hMax + 32));
+            foreach (var p in parts)
+            {
+                dc.DrawRectangle(new System.Windows.Media.VisualBrush(p) { Stretch = System.Windows.Media.Stretch.None }, null, new Rect(x, 16, p.ActualWidth, p.ActualHeight));
+                x += p.ActualWidth + 16;
+            }
+        }
+        var rt = new System.Windows.Media.Imaging.RenderTargetBitmap((int)Math.Ceiling((x) * 2), (int)Math.Ceiling((hMax + 32) * 2), 192, 192, System.Windows.Media.PixelFormats.Pbgra32);
+        rt.Render(dv);
+        return rt;
     }
 
     public void Toast(string text, System.Windows.Media.Color tone, string? action = null, Action? act = null) => _toast.Show(text, tone, 8, action, act);

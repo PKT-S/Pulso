@@ -53,77 +53,96 @@ public sealed partial class WidgetWindow
     }
 
     // ------------------------------------------------------------------ menu, settings, window style
+    /// <summary>The right-click menu, filled each time it opens so every switch and value is current. Three groups: the
+    /// app's pages, the window, and what happens during a game; then closing.</summary>
     private ContextMenu BuildMenu()
     {
-        var menu = new ContextMenu
+        var menu = MenuStyle.Menu();
+        ContextMenuOpening += (_, _) => FillMenu(menu);
+        FillMenu(menu);
+        return menu;
+    }
+
+    private void FillMenu(ContextMenu menu)
+    {
+        menu.Items.Clear();
+        MenuItem Item(string text, Action act, Geometry? icon = null, string? value = null)
         {
-            Background = Palette.Brush(Palette.Hex("#1d1d24")), Foreground = Palette.Brush(Palette.Text),
-            BorderBrush = Palette.Brush(Palette.Hex("#2e2e38")), FontFamily = Palette.Sans,
-        };
-        MenuItem Item(string text, Action act, bool? check = null)
-        {
-            var mi = new MenuItem { Header = text, Foreground = Palette.Brush(Palette.Text) };
-            if (check is { } c) { mi.IsCheckable = true; mi.IsChecked = c; }
+            var mi = new MenuItem { Header = text, InputGestureText = value ?? "" };
+            if (icon is not null) mi.Icon = MenuStyle.Icon(icon);
             mi.Click += (_, _) => act();
             return mi;
         }
-        menu.Items.Add(Item("Análisis", Analysis));
-        menu.Items.Add(Item("Cómo funciona Pulso", Welcome));
-        menu.Items.Add(new Separator());
-        // in-game alerts: all on or off, each kind, and the temperature limits
-        var alerts = new MenuItem { Header = "Avisos en partida", Foreground = Palette.Brush(Palette.Text) };
-        menu.Opened += (_, _) =>
+        // on or off: a switch on the right; the menu stays open to show it move
+        MenuItem Switch(string text, bool on, Action toggle, Geometry? icon = null)
         {
-            alerts.Items.Clear();
-            alerts.Items.Add(Item("Activados", () => { _set.Alerts = !_set.Alerts; Save(); }, _set.Alerts));
-            alerts.Items.Add(new Separator());
-            MenuItem Limit(string name, int[] options, Func<int> get, Action<int> set)
-            {
-                var m = new MenuItem { Header = name + (get() == 0 ? ": nunca" : $": desde {get()} °C"), Foreground = Palette.Brush(Palette.Text), IsEnabled = _set.Alerts };
-                foreach (var o in options.Append(0)) { var v = o; m.Items.Add(Item(v == 0 ? "Nunca" : $"{v} °C", () => { set(v); Save(); }, get() == v)); }
-                return m;
-            }
-            alerts.Items.Add(Limit("Temperatura de la GPU", [80, 85, 90], () => _set.AlertGpuTemp, v => _set.AlertGpuTemp = v));
-            alerts.Items.Add(Limit("Temperatura de la CPU", [85, 88, 95], () => _set.AlertCpuTemp, v => _set.AlertCpuTemp = v));
-            foreach (var (k, label) in new[] { ("ram", "RAM casi llena"), ("vram", "VRAM casi llena"), ("ping", "Ping disparado"), ("loss", "Pérdida de paquetes"),
-                                               ("streak", "Racha de tirones"), ("composed", "Windows componiendo el juego") })
-            {
-                var kind = k;
-                var mi = Item(label, () => { if (!_set.AlertsOff.Remove(kind)) _set.AlertsOff.Add(kind); Save(); }, !_set.AlertsOff.Contains(kind));
-                mi.IsEnabled = _set.Alerts;
-                alerts.Items.Add(mi);
-            }
-        };
-        menu.Items.Add(alerts);
-        var key = new MenuItem { Header = "Marcar un momento", IsEnabled = false, Foreground = Palette.Brush(Palette.Muted) };
-        menu.Opened += (_, _) => key.Header = _markKey is { } k ? $"Marcar un momento: {k}" : "Marcar un momento: otro programa usa las teclas";
-        menu.Items.Add(key);
-        // which header is the CPU cooler's fans: the motherboard cannot tell a radiator from a case fan
-        var fans = new MenuItem { Header = "Ventiladores de la CPU", Foreground = Palette.Brush(Palette.Text) };
-        menu.Opened += (_, _) =>
-        {
-            fans.Items.Clear();
-            void Pick(string label, string? choice) => fans.Items.Add(Item(label, () => { _set.CpuFan = CoolerFans.Choice = choice; Save(); Render(_last); }, _set.CpuFan == choice));
-            Pick("Automático: bomba y el más rápido", null);
-            var heads = _last?.Raw is { } raw && raw.Is() ? CoolerFans.Read(raw.O("cpu")) : [];
-            foreach (var h in heads.Where(h => !CoolerFans.IsPump(h)))
-                Pick($"{CoolerFans.Spanish(h.Name)} ({Palette.Num(h.Rpm, 0)} rpm)", h.Name);
-            Pick("Solo la bomba", "pump");
-            fans.IsEnabled = heads.Length > 0;
-        };
-        menu.Items.Add(fans);
+            var mi = Item(text, toggle, icon);
+            mi.Tag = "switch"; mi.IsCheckable = true; mi.IsChecked = on; mi.StaysOpenOnClick = true;
+            return mi;
+        }
+        // one of several values: a check beside the one in use
+        MenuItem Choice(string text, bool on, Action pick) { var mi = Item(text, pick); mi.IsChecked = on; return mi; }
+        MenuItem Sub(string text, Geometry icon, string? value = null) =>
+            new() { Header = text, Icon = MenuStyle.Icon(icon), InputGestureText = value ?? "" };
+
+        menu.Items.Add(Item("Vista completa", FullSize, MenuStyle.Expand, "doble clic"));
+        menu.Items.Add(Item("Análisis", Analysis, MenuStyle.Chart));
+        menu.Items.Add(Item("Cómo funciona Pulso", Welcome, MenuStyle.Help));
         menu.Items.Add(new Separator());
-        var op = new MenuItem { Header = "Opacidad", Foreground = Palette.Brush(Palette.Text) };
+
+        // the window
+        menu.Items.Add(Item("Colocar en la pantalla…", () => Dispatcher.InvokeAsync(OpenPlacer), MenuStyle.Place));
+        var op = Sub("Opacidad", MenuStyle.Opacity, $"{_set.Opacity * 100:0} %");
         foreach (var v in new[] { 1.0, 0.9, 0.8, 0.7, 0.6 })
-            op.Items.Add(Item($"{v * 100:0} %", () => { ApplyOpacity(v); _set.Opacity = v; Save(); }));
+            op.Items.Add(Choice($"{v * 100:0} %", Math.Abs(_set.Opacity - v) < 0.01, () => { ApplyOpacity(v); _set.Opacity = v; Save(); }));
         menu.Items.Add(op);
-        menu.Items.Add(Item("Siempre encima", () => { _set.Topmost = !_set.Topmost; Topmost = _set.Topmost; Save(); }, _set.Topmost));
-        menu.Items.Add(Item("Fijar posición", () => { _set.Locked = !_set.Locked; Save(); }, _set.Locked));
-        menu.Items.Add(Item("Vista completa", FullSize));
-        menu.Items.Add(Item("Restablecer tamaño", ResetSize));
+        menu.Items.Add(Switch("Siempre encima", _set.Topmost, () => { _set.Topmost = !_set.Topmost; Topmost = _set.Topmost; Save(); }, MenuStyle.Layers));
+        menu.Items.Add(Switch("Fijar posición", _set.Locked, () => { _set.Locked = !_set.Locked; Save(); }, MenuStyle.Lock));
+        menu.Items.Add(Item("Restablecer tamaño", ResetSize, MenuStyle.Reset));
         menu.Items.Add(new Separator());
-        menu.Items.Add(Item("Cerrar widget", Close));
-        return menu;
+
+        // during a game: alerts (all, the temperature limits, each kind), the cooler's fans, the mark key
+        var alerts = Sub("Avisos en partida", MenuStyle.Bell, _set.Alerts ? (_set.AlertsOff.Count == 0 ? "todos" : "algunos") : "apagados");
+        alerts.Items.Add(Switch("Avisos activados", _set.Alerts, () => { _set.Alerts = !_set.Alerts; Save(); }));
+        alerts.Items.Add(new Separator());
+        MenuItem Limit(string name, int[] options, Func<int> get, Action<int> set)
+        {
+            var m = new MenuItem { Header = name, InputGestureText = get() == 0 ? "nunca" : $"desde {get()} °C", IsEnabled = _set.Alerts };
+            foreach (var o in options.Append(0)) { var v = o; m.Items.Add(Choice(v == 0 ? "Nunca" : $"Desde {v} °C", get() == v, () => { set(v); Save(); })); }
+            return m;
+        }
+        alerts.Items.Add(Limit("Temperatura de la GPU", [80, 85, 90], () => _set.AlertGpuTemp, v => _set.AlertGpuTemp = v));
+        alerts.Items.Add(Limit("Temperatura de la CPU", [85, 88, 95], () => _set.AlertCpuTemp, v => _set.AlertCpuTemp = v));
+        alerts.Items.Add(new Separator());
+        foreach (var (k, label) in new[] { ("ram", "RAM casi llena"), ("vram", "VRAM casi llena"), ("ping", "Ping disparado"), ("loss", "Pérdida de paquetes"),
+                                           ("streak", "Racha de tirones"), ("composed", "Windows componiendo el juego") })
+        {
+            var kind = k;
+            var mi = Switch(label, !_set.AlertsOff.Contains(kind), () => { if (!_set.AlertsOff.Remove(kind)) _set.AlertsOff.Add(kind); Save(); });
+            mi.IsEnabled = _set.Alerts;
+            alerts.Items.Add(mi);
+        }
+        menu.Items.Add(alerts);
+
+        // which header is the CPU cooler's fans: the motherboard cannot tell a radiator from a case fan
+        var heads = _last?.Raw is { } raw && raw.Is() ? CoolerFans.Read(raw.O("cpu")) : [];
+        var fans = Sub("Ventiladores de la CPU", MenuStyle.Fan, _set.CpuFan switch { null => "automático", "pump" => "solo la bomba", var n => CoolerFans.Spanish(n) });
+        void Pick(string label, string? choice) => fans.Items.Add(Choice(label, _set.CpuFan == choice, () => { _set.CpuFan = CoolerFans.Choice = choice; Save(); Render(_last); }));
+        Pick("Automático: la bomba y el más rápido", null);
+        foreach (var h in heads.Where(h => !CoolerFans.IsPump(h)))
+            Pick($"{CoolerFans.Spanish(h.Name)} ({Palette.Num(h.Rpm, 0)} rpm)", h.Name);
+        Pick("Solo la bomba", "pump");
+        fans.IsEnabled = heads.Length > 0;
+        menu.Items.Add(fans);
+
+        var mark = Item("Marcar un momento", OnMarkKey, MenuStyle.Flag, _markKey ?? "sin tecla");
+        mark.ToolTip = _markKey is null ? "Otro programa usa las teclas de marcar; desde aquí sí puedes marcar" : $"Durante la partida, {_markKey} marca el momento sin salir del juego";
+        menu.Items.Add(mark);
+        menu.Items.Add(new Separator());
+
+        var close = Item("Cerrar widget", Close, Icons.Close);
+        close.Tag = "danger";
+        menu.Items.Add(close);
     }
 
     private void Save()

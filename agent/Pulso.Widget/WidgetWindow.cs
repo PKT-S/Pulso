@@ -148,6 +148,7 @@ public sealed partial class WidgetWindow : Window
         _flash.BorderBrush = Palette.Brush(Palette.Neg, 0.8);
         layer.Children.Add(_flash);
         InitToast(layer);
+        InitPlacer(layer);
 
         _shell.Child = layer;
         Content = _shell;
