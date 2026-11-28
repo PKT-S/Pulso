@@ -78,11 +78,102 @@ public sealed partial class WidgetWindow
         }
         if (!Same(Now(), _dockRc))
         {
-            _docking = true;
-            try { SetWindowPos(Hwnd, 0, _dockRc.L, _dockRc.T, _dockRc.R - _dockRc.L, _dockRc.B - _dockRc.T, SWP_NOZORDER | SWP_NOACTIVATE); }
-            finally { _docking = false; }
-            (_current as SettingsView)?.Placed();
+            void Move()
+            {
+                _docking = true;
+                try { SetWindowPos(Hwnd, 0, _dockRc.L, _dockRc.T, _dockRc.R - _dockRc.L, _dockRc.B - _dockRc.T, SWP_NOZORDER | SWP_NOACTIVATE); }
+                finally { _docking = false; }
+                (_current as SettingsView)?.Placed();
+            }
+            if (_hidden > 0) Move(); else Unseen(Move);
         }
+    }
+
+    // ------------------------------------------------------------------ moving out of sight
+    private int _hidden;
+    private Action? _afterUnseen;
+
+    /// <summary>Changes place or size out of sight: the window fades out, is cloaked (DWM stops showing it, nothing
+    /// else about it changes), moved, and fades in once it has drawn a few frames at its new size, so none of the
+    /// in-between frames (stretched or black while WPF catches up) reach the screen, and it never just blinks.</summary>
+    private async void Unseen(Action change)
+    {
+        if (Hwnd == 0) { change(); return; }
+        var outer = _hidden == 0 && _fades == 0; // the first of overlapping changes fades; the others ride along
+        try
+        {
+            if (outer) { _fades++; await FadeTo(1, 0, 0.12); }
+            Cloak(true);
+            try
+            {
+                change();
+                await Dispatcher.InvokeAsync(() => { }, System.Windows.Threading.DispatcherPriority.Background);
+                if (_afterUnseen is { } after) { _afterUnseen = null; after(); }
+                await Dispatcher.InvokeAsync(() => { }, System.Windows.Threading.DispatcherPriority.Background);
+                await Frames(3);
+            }
+            catch (Exception e) { Tr($"unseen: {e.Message}"); }
+            finally { Cloak(false); }
+            if (outer && _hidden == 0) await FadeTo(0, 1, 0.22);
+        }
+        finally
+        {
+            if (outer) { _fades--; Veil(1); ApplyExStyle(); } // back to the chosen opacity (and not layered when opaque)
+        }
+    }
+
+    private int _fades;
+
+    /// <summary>Fades the whole window (its alpha, on top of the chosen opacity) at the screen's refresh rate:
+    /// out speeding up, in with the dashboard's spring.</summary>
+    private async Task FadeTo(double from, double to, double seconds)
+    {
+        var done = new TaskCompletionSource();
+        Veil(from);
+        Motion.Start(new Fade(from, to, seconds, Veil, done));
+        await Task.WhenAny(done.Task, Task.Delay(TimeSpan.FromSeconds(seconds + 0.3)));
+    }
+
+    /// <summary>The window's alpha at <paramref name="a"/> of the chosen opacity (layered while it fades).</summary>
+    private void Veil(double a)
+    {
+        const int GWL_EXSTYLE = -20, WS_EX_LAYERED = 0x80000;
+        _seeThrough = true; // WPF would take WS_EX_LAYERED off again
+        var ex = GetWindowLongPtr(Hwnd, GWL_EXSTYLE);
+        if ((ex & WS_EX_LAYERED) == 0) SetWindowLongPtr(Hwnd, GWL_EXSTYLE, ex | WS_EX_LAYERED);
+        SetLayeredWindowAttributes(Hwnd, 0, (byte)Math.Round(_alpha * Math.Clamp(a, 0, 1) * 255), 2 /* LWA_ALPHA */);
+    }
+
+    private sealed class Fade(double from, double to, double seconds, Action<double> apply, TaskCompletionSource done) : IMover
+    {
+        private double _t;
+        public bool Step(double dt)
+        {
+            _t = Math.Min(seconds, _t + dt);
+            var p = _t / seconds;
+            apply(from + (to - from) * (to > from ? Motion.SpringAt(p) : p * p));
+            if (_t < seconds) return true;
+            done.TrySetResult();
+            return false;
+        }
+    }
+
+    private void Cloak(bool on)
+    {
+        _hidden = Math.Max(0, _hidden + (on ? 1 : -1));
+        int v = _hidden > 0 ? 1 : 0;
+        if ((v == 1) == on) DwmSetWindowAttribute(Hwnd, 13, ref v, 4); // DWMWA_CLOAK, only when it changes
+    }
+
+    /// <summary>Waits for <paramref name="n"/> frames to be drawn (at most 400 ms).</summary>
+    private async Task Frames(int n)
+    {
+        var done = new TaskCompletionSource();
+        var left = n;
+        void Tick(object? _, EventArgs __) { if (--left <= 0) done.TrySetResult(); }
+        System.Windows.Media.CompositionTarget.Rendering += Tick;
+        try { await Task.WhenAny(done.Task, Task.Delay(400)); }
+        finally { System.Windows.Media.CompositionTarget.Rendering -= Tick; }
     }
 
     /// <summary>Gives the space back; <paramref name="forget"/> also drops the edge (moved by hand, or another part).</summary>
@@ -178,7 +269,7 @@ public sealed partial class WidgetWindow
     private void TraceAreas(string after)
     {
         var r = Now();
-        Tr($"--- after {after}: window {r.L},{r.T},{r.R},{r.B} appbar={_appBar} dock={_set.Dock}");
+        Tr($"--- after {after}: window {r.L},{r.T},{r.R},{r.B} appbar={_appBar} dock={_set.Dock} hidden={_hidden}");
         foreach (var s in Screens()) Tr($"    screen {s.Bounds.L},{s.Bounds.T},{s.Bounds.R},{s.Bounds.B} work {s.Work.L},{s.Work.T},{s.Work.R},{s.Work.B}");
     }
 

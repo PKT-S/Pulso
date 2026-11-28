@@ -140,22 +140,37 @@ public sealed partial class WidgetWindow
     /// <summary>Moves there. On a screen with another scale Windows resizes the window as it arrives: placed again after.</summary>
     private void Place(Screen s, Zone z)
     {
+        Tr($"place {z.Name}");
+        Unseen(() => PlaceNow(s, z));
+    }
+
+    private void PlaceNow(Screen s, Zone z)
+    {
         GetWindowRect(Hwnd, out var now);
         var r = Rect(s, z, now);
-        Undock(true);
         Tr($"place {z.Name} on {s.Bounds.L},{s.Bounds.T} work {s.Work.L},{s.Work.T},{s.Work.R},{s.Work.B} -> {r.L},{r.T},{r.R},{r.B}");
-        void Go() => SetWindowPos(Hwnd, 0, r.L, r.T, r.R - r.L, r.B - r.T, SWP_NOZORDER | SWP_NOACTIVATE);
+        // One move, at its full size even onto a wider screen (the size limit is the screen it is leaving until it
+        // arrives); then the strip goes straight from the old part to the new one, never given back in between, so
+        // maximised windows move once.
+        void Go()
+        {
+            _placing = true;
+            try { SetWindowPos(Hwnd, 0, r.L, r.T, r.R - r.L, r.B - r.T, SWP_NOZORDER | SWP_NOACTIVATE); }
+            finally { _placing = false; }
+        }
         Go();
-        Dispatcher.InvokeAsync(() =>
+        if (EdgeOf(z) is { } edge) DockTo(edge, r); // on a half or an edge third: maximised windows keep to the rest
+        else Undock(true);
+        // after Windows has had its say (another scale resizes the window as it arrives), still hidden
+        _afterUnseen = () =>
         {
             GetWindowRect(Hwnd, out var got);
             Tr($"placed at {got.L},{got.T},{got.R},{got.B}");
-            if (!Same(got, r)) Go();
-            if (EdgeOf(z) is { } edge) DockTo(edge, r); // on a half or an edge third: maximised windows keep to the rest
+            if (!Same(got, _appBar ? _dockRc : r)) { Go(); if (_appBar) Hold(); }
             Save();
             UpdateHz();
             (_current as SettingsView)?.Placed();
-        }, System.Windows.Threading.DispatcherPriority.Background);
+        };
     }
 
     /// <summary>A picture of the screen (its own shape) with the zone lit in the frames' blue.</summary>

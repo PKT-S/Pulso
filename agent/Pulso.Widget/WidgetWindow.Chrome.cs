@@ -203,6 +203,7 @@ public sealed partial class WidgetWindow
     }
     private double _alpha = 1;
     private bool _passClicks;
+    private bool _placing; // a placement in progress: no size limit from the screen it is leaving
     private bool _dragging, _moved, _seeThrough;
     private Pt _dragFrom;
     private Rc _dragRect;
@@ -316,7 +317,7 @@ public sealed partial class WidgetWindow
         if (msg == 0x312 && (int)wParam == HotkeyId) { OnMarkKey(); handled = true; return 0; } // WM_HOTKEY
         if (AppBarMessage(msg, wParam)) { handled = true; return 0; }
         if (msg == 0x3 && TraceFile is not null) { var m = Now(); Tr($"moved to {m.L},{m.T},{m.R},{m.B}"); } // WM_MOVE
-        if (msg == WM_GETMINMAXINFO)
+        if (msg == WM_GETMINMAXINFO && !_placing)
         {
             var wa = BaseWork(MonitorFromWindow(hwnd, 2));
             var m = 2 * Px(Margin0);
@@ -328,7 +329,9 @@ public sealed partial class WidgetWindow
     }
 
     /// <summary>Back to the default size, top right of the screen it is on.</summary>
-    private void ResetSize()
+    private void ResetSize() => Unseen(ResetSizeNow);
+
+    private void ResetSizeNow()
     {
         Undock(true);
         var wa = WorkAreaPx(MonitorFromWindow(Hwnd, 2));
@@ -346,7 +349,9 @@ public sealed partial class WidgetWindow
 
     /// <summary>The double click: fills the screen it is on, as a maximised window would; again, back where it was (on its
     /// edge again if it was kept there). Filled some other way, back to the dashboard's size.</summary>
-    private void ToggleFill()
+    private void ToggleFill() => Unseen(ToggleFillNow);
+
+    private void ToggleFillNow()
     {
         var wa = BaseWork(MonitorFromWindow(Hwnd, 2));
         var now = Now();
@@ -363,8 +368,8 @@ public sealed partial class WidgetWindow
         else
         {
             _beforeFill = now; _beforeFillDock = _appBar ? _set.Dock : null;
-            Undock(true);
             SetWindowPos(Hwnd, 0, wa.L, wa.T, wa.R - wa.L, wa.B - wa.T, SWP_NOZORDER | SWP_NOACTIVATE);
+            Undock(true);
         }
         Save();
         UpdateHz();
@@ -373,7 +378,9 @@ public sealed partial class WidgetWindow
 
     /// <summary>The dashboard's page at its own size: 1680 × 800 on a landscape screen (fewer if it is smaller), most of a
     /// portrait one; kept where it is as far as the screen allows.</summary>
-    private void FullSize()
+    private void FullSize() => Unseen(FullSizeNow);
+
+    private void FullSizeNow()
     {
         Undock(true);
         var wa = WorkAreaPx(MonitorFromWindow(Hwnd, 2));
