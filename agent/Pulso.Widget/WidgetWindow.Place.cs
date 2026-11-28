@@ -207,7 +207,7 @@ public sealed partial class WidgetWindow
     private static Border Tile(Screen s, Zone z, bool current)
     {
         double sw = s.Work.R - s.Work.L, sh = s.Work.B - s.Work.T, aspect = sw / sh;
-        double w = aspect >= 1 ? 46 : 46 * aspect, h = aspect >= 1 ? 46 / aspect : 46;
+        double w = aspect >= 1 ? 54 : 46 * aspect, h = aspect >= 1 ? 54 / aspect : 46;
         var c = new Canvas { Width = w, Height = h };
         c.Children.Add(new Rectangle { Width = w, Height = h, RadiusX = 3, RadiusY = 3, Fill = Palette.Brush(Palette.Hex("#111116")), Stroke = Palette.Brush(Palette.Hex("#3a3a46")), StrokeThickness = 1 });
         double zx, zy, zw, zh;
@@ -225,7 +225,7 @@ public sealed partial class WidgetWindow
 
         var tile = new Border
         {
-            Width = 62, Height = 52, CornerRadius = new CornerRadius(8), Margin = new Thickness(0, 0, 0, 8), Child = c,
+            Width = 62, Height = h + 10, CornerRadius = new CornerRadius(8), Margin = new Thickness(0, 0, 0, 8), Child = c,
             Background = Palette.Brush(current ? Palette.Hex("#1f2a3d") : Palette.Hex("#1a1a21")),
             BorderBrush = Palette.Brush(current ? Palette.Frames : Palette.Hex("#1a1a21"), current ? 0.7 : 1), BorderThickness = new Thickness(1),
             Cursor = Cursors.Hand,

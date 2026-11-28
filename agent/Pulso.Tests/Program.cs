@@ -223,4 +223,4 @@ Console.WriteLine($"{passed} bien, {failed} {(failed == 1 ? "fallo" : "fallos")}
 return failed;
 
 /// <summary>Changed only to get a build Smart App Control lets run (it judges each new file on its own).</summary>
-internal static class Build { public static readonly int BuildSalt = 37; }
+internal static class Build { public static readonly int BuildSalt = 38; }
