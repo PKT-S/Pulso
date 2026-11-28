@@ -116,7 +116,7 @@ public sealed partial class WidgetWindow
     }
 
     /// <summary>The zone in pixels. A corner keeps the widget's size while it is a widget (under half the screen each
-    /// way), otherwise the starting size; 16 px in from the edges, as it starts.</summary>
+    /// way), otherwise the starting size; flush with both edges of the corner.</summary>
     private Rc Rect(Screen s, Zone z, Rc now)
     {
         var wa = s.Work;
@@ -131,8 +131,7 @@ public sealed partial class WidgetWindow
         int w = now.R - now.L, h = now.B - now.T;
         if (w > waW / 2 || h > waH / 2) { w = (int)(Settings.DefaultWidth * k); h = (int)(Settings.DefaultHeight * k); }
         w = Math.Min(w, waW); h = Math.Min(h, waH);
-        var edge = (int)(16 * k);
-        int x = z.X < 0.5 ? wa.L + edge : wa.R - w - edge, y = z.Y < 0.5 ? wa.T + edge : wa.B - h - edge;
+        int x = z.X < 0.5 ? wa.L : wa.R - w, y = z.Y < 0.5 ? wa.T : wa.B - h;
         return new Rc { L = x, T = y, R = x + w, B = y + h };
     }
 
@@ -144,11 +143,13 @@ public sealed partial class WidgetWindow
         GetWindowRect(Hwnd, out var now);
         var r = Rect(s, z, now);
         Undock(true);
+        Tr($"place {z.Name} on {s.Bounds.L},{s.Bounds.T} work {s.Work.L},{s.Work.T},{s.Work.R},{s.Work.B} -> {r.L},{r.T},{r.R},{r.B}");
         void Go() => SetWindowPos(Hwnd, 0, r.L, r.T, r.R - r.L, r.B - r.T, SWP_NOZORDER | SWP_NOACTIVATE);
         Go();
         Dispatcher.InvokeAsync(() =>
         {
             GetWindowRect(Hwnd, out var got);
+            Tr($"placed at {got.L},{got.T},{got.R},{got.B}");
             if (!Same(got, r)) Go();
             if (EdgeOf(z) is { } edge) DockTo(edge, r); // on a half or an edge third: maximised windows keep to the rest
             Save();
@@ -167,10 +168,10 @@ public sealed partial class WidgetWindow
         double zx, zy, zw, zh;
         if (z.Corner)
         {
-            // the widget's starting shape at a fifth of the screen's width, in from the corner
+            // the widget's starting shape at a fifth of the screen's width, in the corner
             zw = Math.Max(9, w * 0.26); zh = Math.Max(9, zw * Settings.DefaultHeight / Settings.DefaultWidth);
             zh = Math.Min(zh, h * 0.6);
-            zx = z.X < 0.5 ? 3.5 : w - zw - 3.5; zy = z.Y < 0.5 ? 3.5 : h - zh - 3.5;
+            zx = z.X < 0.5 ? 2.5 : w - zw - 2.5; zy = z.Y < 0.5 ? 2.5 : h - zh - 2.5; // flush, as the halves
         }
         else { const double g = 2.5; zx = g + z.X * (w - 2 * g); zy = g + z.Y * (h - 2 * g); zw = z.W * (w - 2 * g); zh = z.H * (h - 2 * g); }
         var part = new Rectangle { Width = Math.Max(2, zw - 1), Height = Math.Max(2, zh - 1), RadiusX = 2, RadiusY = 2, Fill = Palette.Brush(Palette.Frames, current ? 0.95 : 0.5) };

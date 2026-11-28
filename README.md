@@ -50,7 +50,7 @@ arranca (Windows pide permiso de administrador).
 
 **Widget** (`Pulso.Widget.exe`): ventana nativa sin bordes, translúcida y siempre encima, que no quita el foco al
 juego ni sale en Alt+Tab. Se adapta a su forma (barra, apaisada, normal, vertical). Arrástrala, cambia su tamaño
-desde cualquier borde, doble clic abre la vista completa y clic derecho da *Análisis*, opacidad, fijar posición y
+desde cualquier borde, doble clic le hace llenar la pantalla (otro lo devuelve a su sitio) y clic derecho da *Análisis*, opacidad, fijar posición y
 cerrar. En la vista completa, el engranaje junto a *En vivo* y *Análisis* abre *Ajustes*: dónde colocarlo eligiendo con
 iconos (mitades, cuartos, tercios, toda la pantalla o su tamaño en una esquina, en cualquiera de tus pantallas), la
 ventana, los avisos en partida (con límites de temperatura a mano), lo que hace durante la partida (dejar pasar los

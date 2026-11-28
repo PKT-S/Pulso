@@ -51,6 +51,7 @@ public sealed partial class WidgetWindow
         int thick = edge is 1 or 3 ? r.B - r.T : r.R - r.L;
         abd = Bar(); abd.Edge = (uint)edge; abd.Rc = r;
         SHAppBarMessage(ABM_QUERYPOS, ref abd);
+        Tr($"appbar ask edge={edge} {r.L},{r.T},{r.R},{r.B} -> query {abd.Rc.L},{abd.Rc.T},{abd.Rc.R},{abd.Rc.B}");
         switch (edge) // Windows moved the inner edge to keep clear of other bars: our thickness from there
         {
             case 0: abd.Rc.R = abd.Rc.L + thick; break;
@@ -131,6 +132,36 @@ public sealed partial class WidgetWindow
             case 3: work.B = Math.Max(work.B, _dockRc.B); break;
         }
         return work;
+    }
+
+    /// <summary>Test aid: PULSO_WIDGET_TEST_PLACE="1:Mitad de arriba;full;2:Mitad de abajo;…" places the widget step by
+    /// step (screen number and part, «full» for the double click, «float» for the default size), 3 s apart, and
+    /// traces every screen's work area after each step. Moves real windows: only with PULSO_WIDGET_TRACE set.</summary>
+    private async void TestPlace()
+    {
+        if (TraceFile is null || Environment.GetEnvironmentVariable("PULSO_WIDGET_TEST_PLACE") is not { } steps) return;
+        await Task.Delay(3000);
+        TraceAreas("start");
+        foreach (var step in steps.Split(';'))
+        {
+            if (step == "full") ToggleFill();
+            else if (step == "float") ResetSize();
+            else if (step.Split(':') is [var n, var name])
+            {
+                var screens = Screens().Select(x => x with { Work = Unreserved(x.Work, x.Bounds) }).ToList();
+                var sc = screens[int.Parse(n) - 1];
+                Place(sc, Zones(sc).First(z => z.Name == name));
+            }
+            await Task.Delay(3000);
+            TraceAreas(step);
+        }
+    }
+
+    private void TraceAreas(string after)
+    {
+        var r = Now();
+        Tr($"--- after {after}: window {r.L},{r.T},{r.R},{r.B} appbar={_appBar} dock={_set.Dock}");
+        foreach (var s in Screens()) Tr($"    screen {s.Bounds.L},{s.Bounds.T},{s.Bounds.R},{s.Bounds.B} work {s.Work.L},{s.Work.T},{s.Work.R},{s.Work.B}");
     }
 
     /// <summary>The work area of a monitor, with this widget's own strip given back.</summary>

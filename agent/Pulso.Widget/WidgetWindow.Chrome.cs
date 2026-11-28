@@ -20,7 +20,7 @@ public sealed partial class WidgetWindow
         {
             var edges = Edges(e.GetPosition(this));
             Tr($"down pos={e.GetPosition(this)} edges={edges} clicks={e.ClickCount}");
-            if (e.ClickCount == 2 && edges == 0) { FullSize(); return; }
+            if (e.ClickCount == 2 && edges == 0) { ToggleFill(); return; }
             if (_set.Locked) return;
             GetCursorPos(out _dragFrom); GetWindowRect(Hwnd, out _dragRect);
             _edges = edges; _dragging = true; _moved = false; CaptureMouse(); e.Handled = true;
@@ -54,6 +54,7 @@ public sealed partial class WidgetWindow
             UpdateHz();
             RegisterMarkKey();
             Redock();
+            TestPlace();
         };
     }
 
@@ -90,7 +91,7 @@ public sealed partial class WidgetWindow
         MenuItem Sub(string text, Geometry icon, string? value = null) =>
             new() { Header = text, Icon = MenuStyle.Icon(icon), InputGestureText = value ?? "" };
 
-        menu.Items.Add(Item("Vista completa", FullSize, MenuStyle.Expand, "doble clic"));
+        menu.Items.Add(Item(Filled() ? "Volver a su sitio" : "Llenar la pantalla", ToggleFill, MenuStyle.Expand, "doble clic"));
         menu.Items.Add(Item("Análisis", Analysis, MenuStyle.Chart));
         menu.Items.Add(Item("Ajustes", OpenSettings, NavTabs.SettingsIcon));
         menu.Items.Add(Item("Cómo funciona Pulso", Welcome, MenuStyle.Help));
@@ -334,6 +335,39 @@ public sealed partial class WidgetWindow
         int w = (int)(Settings.DefaultWidth * k), h = (int)(Settings.DefaultHeight * k), m = Px(Margin0);
         SetWindowPos(Hwnd, 0, wa.R - w + m - (int)(16 * k), wa.T - m + (int)(16 * k), w, h, SWP_NOZORDER | SWP_NOACTIVATE);
         Save();
+    }
+
+    private Rc? _beforeFill;
+    private int? _beforeFillDock;
+
+    /// <summary>Whether it fills the work area of its screen (its own strip counted as free).</summary>
+    private bool Filled() => Hwnd != 0 && Same(Now(), BaseWork(MonitorFromWindow(Hwnd, 2)));
+
+    /// <summary>The double click: fills the screen it is on, as a maximised window would; again, back where it was (on its
+    /// edge again if it was kept there). Filled some other way, back to the dashboard's size.</summary>
+    private void ToggleFill()
+    {
+        var wa = BaseWork(MonitorFromWindow(Hwnd, 2));
+        var now = Now();
+        if (Same(now, wa))
+        {
+            if (_beforeFill is { } b && !Same(b, wa))
+            {
+                SetWindowPos(Hwnd, 0, b.L, b.T, b.R - b.L, b.B - b.T, SWP_NOZORDER | SWP_NOACTIVATE);
+                if (_beforeFillDock is { } edge) DockTo(edge, b);
+            }
+            else FullSize();
+            _beforeFill = null; _beforeFillDock = null;
+        }
+        else
+        {
+            _beforeFill = now; _beforeFillDock = _appBar ? _set.Dock : null;
+            Undock(true);
+            SetWindowPos(Hwnd, 0, wa.L, wa.T, wa.R - wa.L, wa.B - wa.T, SWP_NOZORDER | SWP_NOACTIVATE);
+        }
+        Save();
+        UpdateHz();
+        (_current as SettingsView)?.Placed();
     }
 
     /// <summary>The dashboard's page at its own size: 1680 × 800 on a landscape screen (fewer if it is smaller), most of a

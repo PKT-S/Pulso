@@ -54,7 +54,7 @@ public sealed class WelcomeView : Page
 
         _keys.Body.Children.Add(Lines(
             $"{markKey ?? "Ctrl+Alt+M"} durante una partida marca el momento; lo verás después en la repetición de la sesión.",
-            "Doble clic en el widget abre la vista completa; clic derecho, el menú (Análisis, opacidad, avisos, siempre encima).",
+            "Doble clic en el widget le hace llenar la pantalla (otro, de vuelta a su sitio); clic derecho, el menú (Análisis, Ajustes, opacidad, avisos).",
             "En partida avisa de lo que dura: temperaturas altas, RAM o VRAM casi llenas, ping disparado, rachas de tirones y Windows componiendo el juego.",
             "Al acabar una partida te dice cómo fue frente a tu media; en Análisis tienes cada sesión con su diagnóstico."));
         Arrange();
