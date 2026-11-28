@@ -112,6 +112,35 @@ public sealed unsafe partial class ProcessCpu : IDisposable
         Scanned?.Invoke(seen);
     }
 
+    /// <summary>Windows' own upkeep: updates, the antivirus, the search index, telemetry. They start on their own, often
+    /// while you play, and are named for what they are.</summary>
+    private static readonly Dictionary<string, string> Upkeep = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["MsMpEng.exe"] = "el antivirus de Windows (Defender) analizando", ["MpDefenderCoreService.exe"] = "el antivirus de Windows (Defender)",
+        ["NisSrv.exe"] = "el antivirus de Windows (Defender)", ["MRT.exe"] = "la herramienta de eliminación de malware de Windows",
+        ["TiWorker.exe"] = "Windows Update instalando", ["TrustedInstaller.exe"] = "Windows Update instalando",
+        ["MoUsoCoreWorker.exe"] = "Windows Update", ["usocoreworker.exe"] = "Windows Update", ["wuauclt.exe"] = "Windows Update",
+        ["SearchIndexer.exe"] = "el indexador de búsqueda de Windows", ["SearchProtocolHost.exe"] = "el indexador de búsqueda de Windows",
+        ["CompatTelRunner.exe"] = "la telemetría de Windows", ["DeviceCensus.exe"] = "la telemetría de Windows",
+        ["defrag.exe"] = "la optimización de unidades de Windows",
+    };
+
+    /// <summary>A Windows upkeep task using a tenth of a core or more in the interval that holds <paramref name="qpc"/>,
+    /// whatever its normal: (what it is, its exe, share).</summary>
+    public (string What, string Name, double Pct)? Maintenance(long qpc)
+    {
+        lock (_lock)
+        {
+            foreach (var r in _recent)
+            {
+                if (qpc <= r.From || qpc > r.To) continue;
+                return r.Pct.Where(p => p.Value >= 10 && Upkeep.ContainsKey(p.Key))
+                    .OrderByDescending(p => p.Value).Select(p => ((string, string, double)?)(Upkeep[p.Key], p.Key, p.Value)).FirstOrDefault();
+            }
+            return null;
+        }
+    }
+
     /// <summary>A program well above its normal in the interval that holds <paramref name="qpc"/>: (name, share, normal).</summary>
     public (string Name, double Pct, double Normal)? Unusual(long qpc, bool count)
     {

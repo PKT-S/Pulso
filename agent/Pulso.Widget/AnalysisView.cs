@@ -55,6 +55,7 @@ public sealed class AnalysisView : Page
     {
         H1.Text = "Análisis";
         HeadRight.Children.Insert(0, _range);
+        HeadRight.Children.Insert(0, new Btn("Exportar", Export, icon: Icons.Stroke(Icons.Export, Palette.Text, 13)) { Margin = new Thickness(0, 0, 10, 0) });
         _range.Changed += v => { _days = v; _span = null; _expanded = false; Refresh(true); };
         _metricSeg.Changed += v => { _metric = v; Trend(true); };
         _filter.Changed += id => SetGame(id);
@@ -258,6 +259,48 @@ public sealed class AnalysisView : Page
         Sessions(animate);
     }
 
+    // ------------------------------------------------------------------ export
+    /// <summary>Your sessions and every stutter as two CSV files in Documents\\Pulso, in the format a Spanish Excel opens
+    /// as is (";" between columns, decimal comma, UTF-8 with its mark). Nothing leaves the PC.</summary>
+    private async void Export()
+    {
+        try
+        {
+            var es = System.Globalization.CultureInfo.GetCultureInfo("es-ES");
+            string N(double? v, int d = 1) => v is { } x ? Math.Round(x, d).ToString(es) : "";
+            string Q(string? s) => s is null ? "" : s.IndexOfAny([';', '"', '\n', '\r']) >= 0 ? "\"" + s.Replace("\"", "\"\"") + "\"" : s;
+            var dir = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "Pulso");
+            System.IO.Directory.CreateDirectory(dir);
+            var stamp = DateTime.Now.ToString("yyyy-MM-dd");
+            var sb = new System.Text.StringBuilder("Id;Juego;Inicio;Minutos;FPS medio;1% low;0,1% low;GPU máx. °C;CPU máx. °C;Ping ms;Tirones;Tirones/min;Driver;RAM MT/s;Windows;Versión del juego;Latencia de PC ms;Red\r\n");
+            foreach (var s in History.Sessions)
+                sb.Append(string.Join(';', s.Id, Q(History.Game(s.Game).Name), s.Start.ToString("yyyy-MM-dd HH:mm"), N(s.Minutes), N(s.Fps), N(s.Low), N(s.Low01), N(s.GpuMax, 0), N(s.CpuMax, 0),
+                    N(s.Ping, 0), s.Stutters, N(s.Minutes > 0 ? s.Stutters / s.Minutes : null, 2), Q(s.Driver), s.RamSpeed?.ToString() ?? "", Q(s.OsBuild), Q(s.GameVersion), N(s.PcLatency),
+                    s.NetLink switch { "wifi" => "Wi-Fi", "cable" => "Cable", _ => "" })).Append("\r\n");
+            var sessions = System.IO.Path.Combine(dir, $"pulso-sesiones-{stamp}.csv");
+            await System.IO.File.WriteAllTextAsync(sessions, sb.ToString(), new System.Text.UTF8Encoding(true));
+
+            var ev = new System.Text.StringBuilder("Sesión;Juego;Momento;Segundo de la sesión;ms;Causa;Detalle\r\n");
+            var byId = History.Sessions.ToDictionary(s => s.Id);
+            foreach (var e in await History.AllEvents())
+            {
+                if (!byId.TryGetValue(e.Session, out var s)) continue;
+                ev.Append(string.Join(';', e.Session, Q(History.Game(s.Game).Name), s.Start.AddSeconds(e.T).ToString("yyyy-MM-dd HH:mm:ss"), N(e.T), N(e.Ms), Q(e.Cause), Q(e.Detail))).Append("\r\n");
+            }
+            await System.IO.File.WriteAllTextAsync(System.IO.Path.Combine(dir, $"pulso-tirones-{stamp}.csv"), ev.ToString(), new System.Text.UTF8Encoding(true));
+            Nav.Toast("Exportado a Documentos\\Pulso: tus sesiones y cada tirón, en CSV", Palette.Pos, "Abrir carpeta", () =>
+            {
+                try
+                {
+                    var explorer = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe");
+                    System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(explorer, $"/select,\"{sessions}\"") { UseShellExecute = false })?.Dispose();
+                }
+                catch { /* no Explorer */ }
+            });
+        }
+        catch { Nav.Toast("No se ha podido exportar", Palette.Neg); }
+    }
+
     // ------------------------------------------------------------------ causes and the experiment
     private static readonly string[] CondName = ["Todo normal", "Sensores de Pulso en pausa", "Apps en el CCD sin V-Cache", "Las dos cosas"];
 
@@ -267,7 +310,7 @@ public sealed class AnalysisView : Page
         "Pico de CPU" => Palette.Cpu,
         "Pico de GPU" => Palette.Gpu,
         "Pico de ping" => Palette.Net,
-        "Segundo plano" or "Cambio de presentación" or "Espera al presentar" => Palette.Warn,
+        "Segundo plano" or "Cambio de presentación" or "Espera al presentar" or "Mantenimiento de Windows" => Palette.Warn,
         _ => Palette.Muted,
     };
 
@@ -332,13 +375,13 @@ public sealed class AnalysisView : Page
             foot = e?.On == true
                 ? "En marcha: en tu próxima partida Pulso alternará cada 5 minutos estas cuatro situaciones, en orden aleatorio. Con unas horas se verá si sus sensores o esas apps causan tirones."
                 : "Durante tus partidas, Pulso alterna cada 5 minutos: todo normal, sus sensores en pausa, Chrome, Edge, Firefox, Spotify, Discord y Steam en el CCD sin V-Cache, y las dos cosas. Así se ve qué causa tirones.";
-        else foot = $"{Effect("Pausar los sensores de Pulso", mins[1] + mins[3], n[1] + n[3], mins[0] + mins[2], n[0] + n[2])} {Effect("Mover las apps al otro CCD", mins[2] + mins[3], n[2] + n[3], mins[0] + mins[1], n[0] + n[1])}";
+        else foot = $"{TestEffect("Pausar los sensores de Pulso", mins[1] + mins[3], n[1] + n[3], mins[0] + mins[2], n[0] + n[2])} {TestEffect("Mover las apps al otro CCD", mins[2] + mins[3], n[2] + n[3], mins[0] + mins[1], n[0] + n[1])}";
         _expCard.Meta = "";
         CardBody(_expCard, rows, foot);
     }
 
     /// <summary>"Pausar los sensores: −24 % tirones (seguro)" from the rates with and without, with a 95 % interval.</summary>
-    private static string Effect(string what, double minOn, int nOn, double minOff, int nOff)
+    private static string TestEffect(string what, double minOn, int nOn, double minOff, int nOff)
     {
         if (minOn < 15 || minOff < 15) return $"{what}: faltan datos ({Palette.Num(Math.Min(minOn, minOff), 0)} de 15 min).";
         if (nOn == 0 || nOff == 0) return $"{what}: muy pocos tirones para comparar.";
@@ -587,14 +630,18 @@ public sealed class AnalysisView : Page
         var first = lines.SelectMany(l => l.Pts).Select(p => p.At.Date).DefaultIfEmpty(_sum.From).Min();
         var axisFrom = first > _sum.From ? (first < History.Today.AddDays(-6) ? first : History.Today.AddDays(-6)) : _sum.From;
         if (axisFrom < _sum.From) axisFrom = _sum.From;
-        _trend.Set(lines, axisFrom, unit, _metric == Metric.Stutters, History.DriverDay, animate);
+        _trend.Set(lines, axisFrom, unit, _metric == Metric.Stutters, History.ChangesFor(_game).Select(c => (c.Day, c.Label)).ToList(), animate);
         _trendLegend.Children.Clear();
         foreach (var l in lines) _trendLegend.Children.Add(Swatch(l.C, l.Name, line: true));
         _trendNote.Inlines.Clear();
         var low = _metric != Metric.Fps;
-        if (_game is { } gid && _metric is Metric.Low or Metric.Fps && History.DriverEffect(gid, low) is { } e)
+        // the latest change with enough sessions on both sides to tell its effect
+        var change = _game is { } gc && _metric is Metric.Low or Metric.Fps
+            ? History.ChangesFor(gc).OrderByDescending(c => c.Day).Select(c => (c, e: History.EffectSince(gc, low, c.Day))).FirstOrDefault(x => x.e is not null)
+            : default;
+        if (change.e is { } e)
         {
-            _trendNote.Inlines.Add(new System.Windows.Documents.Run($"Antes del driver {Palette.Num(e.Before, 0)} FPS, después {Palette.Num(e.After, 0)} FPS · "));
+            _trendNote.Inlines.Add(new System.Windows.Documents.Run($"Antes de {change.c.Long}, {Palette.Num(e.Before, 0)} FPS; después, {Palette.Num(e.After, 0)} FPS · "));
             _trendNote.Inlines.Add(new System.Windows.Documents.Run($"{Ui.Signed(e.Change * 100, 1)} %")
             {
                 FontFamily = Palette.Mono,

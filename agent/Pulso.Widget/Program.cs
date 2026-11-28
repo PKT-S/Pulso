@@ -51,7 +51,7 @@ public static class Program
 
 /// <summary>Position, size and options, kept per user in %LOCALAPPDATA%\Pulso\widget.json.</summary>
 /// <summary>Changed only to get a build Smart App Control lets load (it judges each new DLL on its own).</summary>
-internal static class Build { public static readonly int BuildSalt = 6; }
+internal static class Build { public static readonly int BuildSalt = 10; }
 
 public sealed class Settings
 {
@@ -64,6 +64,14 @@ public sealed class Settings
     public bool Topmost { get; set; } = true;
     public bool Locked { get; set; }
     public bool Alerts { get; set; } = true;
+    /// <summary>In-game alerts: GPU and CPU temperature limits (°C; 0 = never), and the kinds switched off.</summary>
+    public int AlertGpuTemp { get; set; } = 85;
+    public int AlertCpuTemp { get; set; } = 88;
+    public List<string> AlertsOff { get; set; } = [];
+    /// <summary>The first-run page has been shown once (it then only opens from the menu).</summary>
+    public bool WelcomeSeen { get; set; }
+    /// <summary>The Monday of the last week summarised ("yyyy-MM-dd").</summary>
+    public string? WeeklyDone { get; set; }
     /// <summary>Which motherboard header is the CPU cooler's fans: null picks by itself, "pump" shows the pump alone.</summary>
     public string? CpuFan { get; set; }
 

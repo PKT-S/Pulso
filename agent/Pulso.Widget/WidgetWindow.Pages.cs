@@ -12,7 +12,8 @@ namespace Pulso.Widget;
 /// </summary>
 public sealed partial class WidgetWindow : INav
 {
-    private enum PageKind { Live, Analysis, Session, Picker, Compare }
+    private enum PageKind { Live, Analysis, Session, Picker, Compare, Welcome }
+    private bool _welcomeShown;
     private PageKind _page = PageKind.Live;
     private readonly Grid _app = new();          // the page shown in the full view, scaled with the window
     private readonly TipLayer _tips = new();
@@ -34,11 +35,32 @@ public sealed partial class WidgetWindow : INav
             {
                 await Task.Delay(400);
                 if (start == "analysis") { Analysis(); return; }
+                if (start == "welcome") { Welcome(); return; }
                 await History.Load();
                 var last = History.Sessions.LastOrDefault();
                 if (start.StartsWith("session") && last is not null)
                     Session(start.Split(':') is [_, var id] && History.ById(long.Parse(id)) is { } s0 ? s0 : last);
                 else if (start == "compare" && History.Sessions.Count > 1) Compare(History.Sessions[^2], last!);
+            };
+        // Test aid (with a demo): PULSO_WIDGET_SNAP=<file.png> draws the window (or the whole page shown) into that file
+        // after PULSO_WIDGET_SNAP_DELAY seconds (9 by default) and closes: no screen capture, so it works off screen.
+        if (Program.Demo && Environment.GetEnvironmentVariable("PULSO_WIDGET_SNAP") is { Length: > 0 } snap)
+            Loaded += async (_, _) =>
+            {
+                await Task.Delay(TimeSpan.FromSeconds(double.TryParse(Environment.GetEnvironmentVariable("PULSO_WIDGET_SNAP_DELAY"), out var dl) ? dl : 9));
+                System.Windows.Media.Imaging.BitmapSource bmp;
+                if (_page != PageKind.Live && _current is { } pg) bmp = pg.Picture();
+                else
+                {
+                    var el = (FrameworkElement)Content;
+                    var rt = new System.Windows.Media.Imaging.RenderTargetBitmap((int)el.ActualWidth, (int)el.ActualHeight, 96, 96, System.Windows.Media.PixelFormats.Pbgra32);
+                    rt.Render(el);
+                    bmp = rt;
+                }
+                var enc = new System.Windows.Media.Imaging.PngBitmapEncoder();
+                enc.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(bmp));
+                using (var fs = System.IO.File.Create(snap)) enc.Save(fs);
+                Application.Current.Shutdown();
             };
         // Test aid (with a demo): PULSO_WIDGET_TOGGLE=1 switches «En vivo» ↔ «Análisis» every 3 s, as a click on the tabs.
         if (Program.Demo && Environment.GetEnvironmentVariable("PULSO_WIDGET_TOGGLE") == "1")
@@ -91,6 +113,18 @@ public sealed partial class WidgetWindow : INav
         if (from is not null) _back.Push(() => from);
         Show(new SessionView(this, s), PageKind.Session);
     }
+
+    /// <summary>«Cómo funciona Pulso»: what it needs and whether it is in place, what it keeps, the keys. Opens by itself the first time.</summary>
+    public void Welcome()
+    {
+        EnsureFull();
+        _back.Clear();
+        _welcomeShown = true;
+        if (!_set.WelcomeSeen) { _set.WelcomeSeen = true; _set.Save(); } // shown by itself once, however it is left
+        Show(new WelcomeView(this, _last, _markKey, Live), PageKind.Welcome);
+    }
+
+    public void Toast(string text, System.Windows.Media.Color tone, string? action = null, Action? act = null) => _toast.Show(text, tone, 8, action, act);
 
     public void PickCompare(SessionRow a)
     {

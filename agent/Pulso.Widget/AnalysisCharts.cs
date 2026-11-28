@@ -338,7 +338,7 @@ public sealed class TrendChart : FrameworkElement
     private const double L = 46, R = 10, T = 22, B = 24;
     private List<Line> _lines = [];
     private DateTime _from, _to;
-    private DateTime? _driver;
+    private List<(DateTime Day, string Label)> _changes = [];
     private string _unit = "FPS";
     private double _lo, _hi, _step, _intro = 1;
     private (int L, int I)? _hover;
@@ -354,10 +354,10 @@ public sealed class TrendChart : FrameworkElement
         MouseLeftButtonDown += (_, e) => { if (_hover is { } h) { e.Handled = true; PointClicked?.Invoke(_lines[h.L].Pts[h.I].Id); } };
     }
 
-    public void Set(List<Line> lines, DateTime from, string unit, bool fromZero, DateTime? driver, bool animate)
+    public void Set(List<Line> lines, DateTime from, string unit, bool fromZero, List<(DateTime Day, string Label)> changes, bool animate)
     {
         _lines = lines.Where(l => l.Pts.Count > 0).ToList(); _from = from; _to = History.Today.AddDays(1); _unit = unit;
-        _driver = driver is { } d && d >= from ? d : null;
+        _changes = changes.Where(c => c.Day >= from).OrderBy(c => c.Day).ToList();
         var vals = _lines.SelectMany(l => l.Pts).Select(p => p.V).DefaultIfEmpty(0).ToList();
         double lo = vals.Min(), hi = vals.Max();
         var st = Draw.Nice(Math.Max(1, hi - lo) / 3);
@@ -421,12 +421,23 @@ public sealed class TrendChart : FrameworkElement
             if (x + t.Width > lastLeft - 8 || x < L - 8) continue;
             dc.DrawText(t, new Point(x, H - B + 6)); lastLeft = x;
         }
-        if (_driver is { } drv)
+        // before/after markers: a dashed line each; the ones that fall close together share one label
+        var groups = new List<(double X, List<string> Labels)>();
+        foreach (var (day, label) in _changes)
         {
-            var x = Math.Round(X(drv)) + 0.5;
+            var x = Math.Round(X(day)) + 0.5;
+            if (groups.Count > 0 && x - groups[^1].X < 70) { if (!groups[^1].Labels.Contains(label)) groups[^1].Labels.Add(label); }
+            else groups.Add((x, [label]));
             dc.DrawLine(Draw.Pen(Palette.Muted, 1, 1, [3, 3]), new Point(x, T), new Point(x, H - B));
-            var t = Draw.Text(this, "Driver nuevo", 11, Palette.Soft);
-            dc.DrawText(t, new Point(Math.Min(x + 4, W - R - t.Width), T - t.Height - 2));
+        }
+        var labelEnd = double.NegativeInfinity;
+        foreach (var (x, labels) in groups)
+        {
+            var t = Draw.Text(this, string.Join(" · ", labels), 11, Palette.Soft);
+            var lx = Math.Max(Math.Min(x + 4, W - R - t.Width), labelEnd + 8);
+            if (lx + t.Width > W - R + 0.5) continue; // no room left: the line alone says it
+            dc.DrawText(t, new Point(lx, T - t.Height - 2));
+            labelEnd = lx + t.Width;
         }
         if (_lines.Count == 0)
         {

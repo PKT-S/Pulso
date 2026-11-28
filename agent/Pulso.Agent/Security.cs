@@ -15,6 +15,9 @@ namespace Pulso.Agent;
 /// </summary>
 public static class Security
 {
+    /// <summary>The named pipe the widget talks to the agent through (the widget's AgentPipe uses the same name).</summary>
+    public const string PipeName = "Pulso.Agent";
+
     public static readonly bool Elevated = new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(WindowsBuiltInRole.Administrator);
 
     private static readonly SecurityIdentifier Admins = new(WellKnownSidType.BuiltinAdministratorsSid, null);

@@ -47,6 +47,13 @@ public sealed partial class NetworkMonitor : BackgroundService
 
     /// <summary>The ping of what is shown: the game server if it answers, else the internet.</summary>
     public double? CurrentPing { get { lock (_lock) return _history.Count > 0 ? _history.Last() : null; } }
+
+    /// <summary>How this PC reaches the internet: "cable", "wifi" or null (unknown).</summary>
+    public string? Link { get { lock (_lock) return _link; } }
+    private string? _link;
+
+    /// <summary>What the PC was downloading and uploading in the last second, Mb/s.</summary>
+    public (double? Down, double? Up) Rate { get { lock (_lock) return (_down, _up); } }
     public double? RecentMedian()
     {
         lock (_lock)
@@ -67,6 +74,7 @@ public sealed partial class NetworkMonitor : BackgroundService
             n.TargetName = n.Target == "game" ? _server!.ToString() : "1.1.1.1";
             n.GatewayPing = _gatewayPing;
             n.InternetPing = _internetPing;
+            n.Link = _link;
             n.Down = _down;
             n.Up = _up;
             n.History = _history.ToArray();
@@ -96,6 +104,7 @@ public sealed partial class NetworkMonitor : BackgroundService
             {
                 if (tick++ % 5 == 0) RefreshServer();
                 var gw = Gateway();
+                if (tick % 5 == 1) { var l = LinkKind(); lock (_lock) _link = l; }
                 IPAddress? server;
                 lock (_lock) server = _server;
                 var t1 = PingOnce(gw);
@@ -142,6 +151,23 @@ public sealed partial class NetworkMonitor : BackgroundService
             .SelectMany(n => n.GetIPProperties().GatewayAddresses)
             .Select(g => g.Address)
             .FirstOrDefault(a => a.AddressFamily == AddressFamily.InterNetwork && !a.Equals(IPAddress.Any));
+
+    /// <summary>The kind of the interface that has the default gateway.</summary>
+    private static string? LinkKind()
+    {
+        foreach (var n in NetworkInterface.GetAllNetworkInterfaces())
+        {
+            if (n.OperationalStatus != OperationalStatus.Up || n.NetworkInterfaceType == NetworkInterfaceType.Loopback) continue;
+            if (!n.GetIPProperties().GatewayAddresses.Any(g => g.Address.AddressFamily == AddressFamily.InterNetwork && !g.Address.Equals(IPAddress.Any))) continue;
+            return n.NetworkInterfaceType switch
+            {
+                NetworkInterfaceType.Wireless80211 => "wifi",
+                NetworkInterfaceType.Ethernet or NetworkInterfaceType.GigabitEthernet or NetworkInterfaceType.FastEthernetT or NetworkInterfaceType.FastEthernetFx => "cable",
+                _ => null,
+            };
+        }
+        return null;
+    }
 
     private void ReadBytes()
     {

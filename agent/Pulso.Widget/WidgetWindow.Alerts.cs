@@ -52,7 +52,11 @@ public sealed partial class WidgetWindow
     {
         if (s is null) return;
         if (s.RamTotal is > 0) Diagnosis.RamTotal = s.RamTotal;
+        // the first time the agent answers (and no game is running), the first-run page
+        if (!_set.WelcomeSeen && !_welcomeShown && !Program.Demo && s.Game is null) Welcome();
+        else if (!_weeklyTried && s.Game is null && !Program.Demo) { _weeklyTried = true; _ = Weekly(); }
         _toast.Scale = _mode == Mode.Full ? _scale : Math.Max(0.8, _scale);
+        _alerts.GpuTemp = _set.AlertGpuTemp; _alerts.CpuTemp = _set.AlertCpuTemp; _alerts.Off = [.. _set.AlertsOff];
         if (_set.Alerts && _alerts.Check(s) is { } a) _toast.Show(a.Text, a.Tone, 6);
 
         if (s.Recording) { _wasRecording = true; _recGame = s.Game; return; }
@@ -60,6 +64,41 @@ public sealed partial class WidgetWindow
         _wasRecording = false;
         var game = _recGame;
         _ = SessionSaved(game);
+    }
+
+    private bool _weeklyTried;
+
+    /// <summary>Once a week, out of a game: last week (Monday to Sunday) against the one before.</summary>
+    private async Task Weekly()
+    {
+        var monday = DateTime.Today.AddDays(-(((int)DateTime.Today.DayOfWeek + 6) % 7));
+        var lastMonday = monday.AddDays(-7);
+        if (_set.WeeklyDone == lastMonday.ToString("yyyy-MM-dd")) return;
+        await Task.Delay(4000); // after the widget has settled
+        if (!await History.Load()) return;
+        var week = History.Sessions.Where(x => x.Start >= lastMonday && x.Start < monday).ToList();
+        _set.WeeklyDone = lastMonday.ToString("yyyy-MM-dd"); _set.Save();
+        if (week.Count == 0) return;
+        var before = History.Sessions.Where(x => x.Start >= lastMonday.AddDays(-7) && x.Start < lastMonday).ToList();
+        var minutes = week.Sum(x => x.Minutes);
+        var top = week.GroupBy(x => x.Game).OrderByDescending(g => g.Sum(x => x.Minutes)).First();
+        var text = $"Tu semana: {Ui.Duration(minutes)} en {week.Count} {Fmt.Plural(week.Count, "sesión", "sesiones")}" +
+                   (week.Select(x => x.Game).Distinct().Count() > 1 ? $" ({History.Game(top.Key).Name}, {Ui.Duration(top.Sum(x => x.Minutes))})" : $" de {History.Game(top.Key).Name}");
+        double PerMin(List<SessionRow> rs) => rs.Sum(x => x.Stutters) / Math.Max(1, rs.Sum(x => x.Minutes));
+        // the same game on both weeks, so a change of game does not read as a change of the PC
+        var sameBefore = before.Where(x => x.Game == top.Key).ToList();
+        var sameNow = top.ToList();
+        var tone = Palette.Pos;
+        if (sameBefore.Count > 0 && sameNow.Average(x => x.Low ?? 0) > 0 && sameBefore.Average(x => x.Low ?? 0) > 0)
+        {
+            double lowNow = sameNow.Average(x => x.Low ?? 0), lowThen = sameBefore.Average(x => x.Low ?? 0), ch = (lowNow - lowThen) / lowThen;
+            text += $". En {History.Game(top.Key).Name}, 1% low {Palette.Num(lowNow, 0)} FPS ({(Math.Abs(ch) < 0.03 ? "como la semana anterior" : $"{Ui.Signed(ch * 100, 0)} %")})" +
+                    $" y {Palette.Num(PerMin(sameNow), 1)} tirones/min (antes {Palette.Num(PerMin(sameBefore), 1)})";
+            if (ch <= -0.05 || PerMin(sameNow) > PerMin(sameBefore) * 1.2) tone = Palette.Warn;
+        }
+        var newDriver = History.Changes.Where(c => c.Day >= lastMonday && c.Day < monday && c.Game is null).Select(c => c.Label).Distinct().ToList();
+        if (newDriver.Count > 0) text += $". Cambios: {string.Join(", ", newDriver).ToLowerInvariant()}";
+        _toast.Show(text + ".", tone, 25, "Ver análisis", () => { _back.Clear(); Analysis(); });
     }
 
     /// <summary>A session just ended: once the agent has saved it, offer its diagnosis.</summary>
@@ -74,10 +113,35 @@ public sealed partial class WidgetWindow
             if (last is null || Math.Abs((last.End - ended).TotalMinutes) > 3) continue;
             _analysis = null; // its figures are out of date
             var s = last;
-            _toast.Show($"Sesión de {History.Game(s.Game).Name} guardada · {Ui.Duration(s.Minutes)}, {s.Stutters} {Fmt.Plural(s.Stutters, "tirón", "tirones")}",
-                Palette.Pos, 15, "Ver diagnóstico", () => { _back.Clear(); EnsureFull(); Session(s); });
+            var (text, tone) = Summary(s);
+            _toast.Show(text, tone, 20, "Ver diagnóstico", () => { _back.Clear(); EnsureFull(); Session(s); });
             return;
         }
+    }
+
+    /// <summary>The end-of-game line: how long, and the 1% low and stutters against your usual in this game.</summary>
+    private static (string Text, System.Windows.Media.Color Tone) Summary(SessionRow s)
+    {
+        var head = $"{History.Game(s.Game).Name} guardada · {Ui.Duration(s.Minutes)}";
+        var avg = History.GameAverages(s.Game, s.Id);
+        if (avg is null || avg.Count < 2)
+            return ($"{head}, {s.Stutters} {Fmt.Plural(s.Stutters, "tirón", "tirones")}. Con unas sesiones más te diré cómo va frente a tu media", Palette.Pos);
+        var parts = new List<string>();
+        int better = 0, worse = 0;
+        if (s.Low is { } low && avg.Low is > 0 and var al)
+        {
+            var ch = (low - al) / al;
+            parts.Add($"1% low {Palette.Num(low, 0)} FPS ({(Math.Abs(ch) < 0.03 ? "como siempre" : $"{Ui.Signed(ch * 100, 0)} % frente a tu media")})");
+            if (ch >= 0.03) better++; else if (ch <= -0.03) worse++;
+        }
+        if (avg.StuttersPerHour > 0)
+        {
+            double mine = s.StuttersPerHour / 60, usual = avg.StuttersPerHour / 60, r = mine / usual;
+            parts.Add($"{Palette.Num(mine, 1)} tirones/min ({(Math.Abs(r - 1) < 0.1 ? "como siempre" : $"tu media, {Palette.Num(usual, 1)}")})");
+            if (r <= 0.9) better++; else if (r >= 1.1) worse++;
+        }
+        var verdict = worse > better ? "Peor que de costumbre: " : better > worse ? "Mejor que de costumbre: " : "";
+        return ($"{head}. {verdict}{string.Join(" · ", parts)}", worse > better ? Palette.Warn : Palette.Pos);
     }
 
     [LibraryImport("user32.dll", SetLastError = true)][return: MarshalAs(UnmanagedType.Bool)] private static partial bool RegisterHotKey(nint hwnd, int id, uint mods, uint vk);

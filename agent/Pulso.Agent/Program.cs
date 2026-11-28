@@ -1,4 +1,7 @@
+using System.IO.Pipes;
 using System.Net.WebSockets;
+using System.Security.AccessControl;
+using System.Security.Principal;
 using System.Text.Json;
 using Pulso.Agent;
 using Pulso.Agent.Frames;
@@ -9,7 +12,6 @@ using Pulso.Agent.Sensors;
 using Pulso.Agent.Sessions;
 using Pulso.Agent.Storage;
 
-const int Port = 7461;
 
 // As administrator, only from a folder ordinary users cannot write (see Security.cs).
 if (Security.Elevated && !Security.InstallProtected)
@@ -24,8 +26,21 @@ Options.Load(args);
 Pulso.OffVcache.Apply();
 
 var builder = WebApplication.CreateBuilder(new WebApplicationOptions { Args = args, ContentRootPath = AppContext.BaseDirectory });
-// Localhost only. Nothing on the network can reach the agent unless that is enabled on purpose later.
-builder.WebHost.UseUrls($"http://127.0.0.1:{Port}");
+// No network at all: the agent listens only on a named pipe (no TCP port, no web pages). Only this user (the widget runs as
+// it) and administrators may connect; never over the network, never from a sandboxed app (no AppContainer entry).
+// Only administrators may create more instances of it, so an ordinary program cannot slip in as a second listener; the
+// widget also checks that the process on the other end is Pulso.Agent.exe from its own folder (Security.cs).
+builder.WebHost.UseNamedPipes(o =>
+{
+    o.CurrentUserOnly = false; // elevated, the pipe's owner is Administrators: the ACL below says who may connect instead
+    o.PipeSecurity = PipeAcl();
+});
+builder.WebHost.ConfigureKestrel(k =>
+{
+    k.ListenNamedPipe(Security.PipeName);
+    k.Limits.MaxRequestBodySize = 4096;
+    k.AddServerHeader = false;
+});
 builder.Logging.SetMinimumLevel(LogLevel.Information).AddFilter("Microsoft", LogLevel.Warning);
 builder.Logging.AddProvider(new FileLoggerProvider());
 
@@ -49,30 +64,14 @@ var app = builder.Build();
 var json = new JsonSerializerOptions(JsonSerializerDefaults.Web);
 var liveClients = 0;
 
-// Only this machine's own pages may talk to the agent: blocks other websites (Origin) and DNS rebinding (Host).
-static bool LocalHost(string host) => host is "127.0.0.1" or "localhost" or "[::1]";
+// No browser can reach a named pipe; a request that says it comes from a web page is refused all the same.
 app.Use(async (ctx, next) =>
 {
-    var origin = ctx.Request.Headers.Origin.ToString();
-    if (!LocalHost(ctx.Request.Host.Host) || origin.Length > 0 && !(Uri.TryCreate(origin, UriKind.Absolute, out var o) && LocalHost(o.Host)))
-    {
-        ctx.Response.StatusCode = StatusCodes.Status403Forbidden;
-        return;
-    }
-    // The dashboard only runs its own scripts and only talks to this agent; nothing may frame it.
-    var h = ctx.Response.Headers;
-    h.ContentSecurityPolicy = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; " +
-                              $"connect-src 'self' ws://127.0.0.1:{Port} ws://localhost:{Port}; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
-    h.XContentTypeOptions = "nosniff";
-    h.XFrameOptions = "DENY";
-    h["Referrer-Policy"] = "no-referrer";
-    h["Cross-Origin-Resource-Policy"] = "same-origin";
-    h["Cross-Origin-Opener-Policy"] = "same-origin";
+    if (ctx.Request.Headers.Origin.Count > 0) { ctx.Response.StatusCode = StatusCodes.Status403Forbidden; return; }
+    ctx.Response.Headers.XContentTypeOptions = "nosniff";
     await next();
 });
 
-app.UseDefaultFiles();
-app.UseStaticFiles();
 app.UseWebSockets(new WebSocketOptions { KeepAliveInterval = TimeSpan.FromSeconds(20) });
 
 app.MapGet("/api/status", (LiveService live, PresentMonReader pm) =>
@@ -94,7 +93,7 @@ app.MapGet("/api/status", (LiveService live, PresentMonReader pm) =>
 
 app.MapGet("/api/sessions", (Db db) => db.Query("""
     SELECT s.id, s.exe, COALESCE(g.name, s.game), s.start_ms, s.end_ms, s.fps, s.low1, s.low01, s.gpu_max, s.cpu_max, s.ping_avg, s.stutters,
-           s.server, s.driver, s.game_ram_max, s.ram_max, g.icon IS NOT NULL
+           s.server, s.driver, s.game_ram_max, s.ram_max, g.icon IS NOT NULL, s.ram_speed, s.game_version, s.os_build, s.pc_latency, s.gpu_hot, s.cpu_hot, s.net_link
     FROM sessions s LEFT JOIN games g ON g.exe = lower(s.exe) WHERE s.end_ms IS NOT NULL ORDER BY s.start_ms
     """, r => new SessionSummary
 {
@@ -103,6 +102,8 @@ app.MapGet("/api/sessions", (Db db) => db.Query("""
     Fps = Db.D(r, 5), Low = Db.D(r, 6), Low01 = Db.D(r, 7), GpuMax = Db.D(r, 8), CpuMax = Db.D(r, 9), Ping = Db.D(r, 10),
     Stutters = r.GetInt32(11), Server = r.IsDBNull(12) ? null : r.GetString(12), Driver = r.IsDBNull(13) ? null : r.GetString(13),
     GameRamMax = Db.D(r, 14), RamMax = Db.D(r, 15), Icon = r.GetBoolean(16),
+    RamSpeed = r.IsDBNull(17) ? null : r.GetInt32(17), GameVersion = r.IsDBNull(18) ? null : r.GetString(18), OsBuild = r.IsDBNull(19) ? null : r.GetString(19), PcLatency = Db.D(r, 20), GpuHot = Db.D(r, 21) is double gh && gh > 0 ? Math.Round(gh, 1) : null, CpuHot = Db.D(r, 22) is double ch && ch > 0 ? Math.Round(ch, 1) : null,
+    NetLink = r.IsDBNull(23) ? null : r.GetString(23),
 }));
 
 // A game's icon, as read from its exe when it was recorded (PNG, a one-image .ico or Steam's JPEG). Only bytes from the
@@ -155,26 +156,6 @@ app.MapGet("/api/sessions/{id:long}/series", (long id, Db db) =>
 
 Api.MapStutters(app);
 
-// Opens the native widget (Pulso.Widget.exe, next to the agent) as the normal user: when the agent is elevated it is
-// started through explorer.exe, so it never inherits administrator. Nothing else can be launched; the custom header
-// cannot be sent by other websites without a CORS preflight, which this agent never answers.
-app.MapPost("/api/widget", (HttpContext ctx) =>
-{
-    if (ctx.Request.Headers["X-Pulso"] != "1") return Results.StatusCode(StatusCodes.Status403Forbidden);
-    var exe = Path.Combine(AppContext.BaseDirectory, "Pulso.Widget.exe");
-    if (!File.Exists(exe)) return Results.NotFound();
-    var running = System.Diagnostics.Process.GetProcessesByName("Pulso.Widget");
-    var already = running.Length > 0;
-    foreach (var p in running) p.Dispose();
-    if (already) return Results.Ok(new { opened = false, running = true });
-    var psi = Security.Elevated
-        ? new System.Diagnostics.ProcessStartInfo(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe")) { ArgumentList = { exe } }
-        : new System.Diagnostics.ProcessStartInfo(exe);
-    psi.UseShellExecute = false;
-    System.Diagnostics.Process.Start(psi)?.Dispose();
-    return Results.Ok(new { opened = true, running = true });
-});
-
 // Diagnostics only with --debug.
 if (Options.Debug) app.MapGet("/api/debug/sensors", (HardwareMonitor hw) => hw.Dump());
 // Which processes are presenting frames right now (to see why a game was or was not detected).
@@ -222,8 +203,21 @@ app.Map("/ws/live", async (HttpContext ctx, LiveService live, FrameHub hub) =>
 });
 
 app.Lifetime.ApplicationStarted.Register(() =>
-    app.Logger.LogInformation("Pulso agent on http://127.0.0.1:{Port} · admin={Admin} · PawnIO={Pawn} · db={Db}",
-        Port, HardwareMonitor.IsElevated, HardwareMonitor.PawnIoInstalled, Db.File));
+    app.Logger.LogInformation("Pulso agent on pipe {Pipe} · admin={Admin} · PawnIO={Pawn} · db={Db}",
+        Security.PipeName, HardwareMonitor.IsElevated, HardwareMonitor.PawnIoInstalled, Db.File));
 
 app.Run();
 return 0;
+
+// Who may use the pipe: this user to read and write (an unelevated agent also creates its instances), administrators and
+// SYSTEM fully; anyone coming over the network is refused outright.
+static PipeSecurity PipeAcl()
+{
+    var acl = new PipeSecurity();
+    var me = WindowsIdentity.GetCurrent().User!;
+    acl.AddAccessRule(new PipeAccessRule(new SecurityIdentifier(WellKnownSidType.NetworkSid, null), PipeAccessRights.FullControl, AccessControlType.Deny));
+    acl.AddAccessRule(new PipeAccessRule(me, Security.Elevated ? PipeAccessRights.ReadWrite | PipeAccessRights.Synchronize : PipeAccessRights.FullControl, AccessControlType.Allow));
+    acl.AddAccessRule(new PipeAccessRule(new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null), PipeAccessRights.FullControl, AccessControlType.Allow));
+    acl.AddAccessRule(new PipeAccessRule(new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null), PipeAccessRights.FullControl, AccessControlType.Allow));
+    return acl;
+}

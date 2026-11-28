@@ -32,6 +32,9 @@ public sealed partial class MemoryMonitor : IDisposable
     private long _nextHistTick;
     private double _peak;
     private readonly List<RamModule> _modules;
+
+    /// <summary>The speed the RAM runs at (MT/s, the slowest module), as the BIOS set it at boot: EXPO/XMP on or off.</summary>
+    public int? RamSpeed => _modules.Select(m => m.ConfiguredSpeed).Where(v => v is > 0).Min();
     private readonly object _lock = new();
     private RamInfo _info = new();
 

@@ -710,6 +710,8 @@ public sealed class Fig : StackPanel
         Children.Add(_label); Children.Add(_value); Children.Add(_bar);
     }
 
+    public string Label { get => _label.Text; set { if (_label.Text != value) _label.Text = value; } }
+
     public void Set(double? v, double? ratio = null)
     {
         _roll.Set(v);

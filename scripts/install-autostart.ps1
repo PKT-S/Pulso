@@ -16,4 +16,4 @@ $principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -Ru
 $settings  = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable
 Register-ScheduledTask -TaskName 'Pulso' -Description 'Pulso: graba el rendimiento de tus sesiones de juego' `
     -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force | Out-Null
-Write-Host "Pulso se iniciará al entrar en Windows. Dashboard: http://127.0.0.1:7461"
+Write-Host "Pulso se iniciará al entrar en Windows."

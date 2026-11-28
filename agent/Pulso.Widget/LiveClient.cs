@@ -1,4 +1,5 @@
 using System.IO;
+using System.Net.Http;
 using System.Net.WebSockets;
 using System.Text.Json;
 
@@ -11,6 +12,9 @@ public sealed record Snapshot
     public int Pid { get; init; }
     public bool Recording { get; init; }
     public bool Background { get; init; }
+    /// <summary>Seconds Windows has been composing the game (0 while it has the screen to itself), and what appeared over it.</summary>
+    public int Composed { get; init; }
+    public string? Over { get; init; }
     public double? Fps { get; init; }
     public double? Low1 { get; init; }
     public double? Low01 { get; init; }
@@ -54,13 +58,14 @@ public static class ExperimentText
 }
 
 /// <summary>
-/// The agent's live WebSocket (127.0.0.1 only): 2 messages a second during a game (each carries every frame since the last), 1 when there is none (nothing to
+/// The agent's live WebSocket (over its named pipe, see AgentPipe): 2 messages a second during a game (each carries every frame since the last), 1 when there is none (nothing to
 /// animate then, so the widget idles). Reconnects every 2 s when the agent
 /// is not running. Messages are handed to the UI thread through <paramref name="onSnapshot"/>.
 /// </summary>
 public sealed class LiveClient(Action<Snapshot> onSnapshot, Action<bool> onConnected)
 {
-    private static readonly Uri Url = new("ws://127.0.0.1:7461/ws/live");
+    private static readonly Uri Url = new("ws://pulso/ws/live");
+    private static readonly HttpMessageInvoker Invoker = new(AgentPipe.Handler, disposeHandler: false);
 
     public async Task RunAsync(CancellationToken ct)
     {
@@ -70,7 +75,7 @@ public sealed class LiveClient(Action<Snapshot> onSnapshot, Action<bool> onConne
             try
             {
                 using var ws = new ClientWebSocket();
-                await ws.ConnectAsync(Url, ct);
+                await ws.ConnectAsync(Url, Invoker, ct);
                 var rate = 2;
                 await ws.SendAsync("{\"rate\":2}"u8.ToArray(), WebSocketMessageType.Text, true, ct);
                 onConnected(true);
@@ -146,6 +151,8 @@ public sealed class LiveClient(Action<Snapshot> onSnapshot, Action<bool> onConne
             Pid = (int)(D(game, "pid") ?? 0),
             Recording = game.ValueKind == JsonValueKind.Object && O(game, "recording").ValueKind == JsonValueKind.True,
             Background = game.ValueKind == JsonValueKind.Object && O(game, "background").ValueKind == JsonValueKind.True,
+            Composed = (int)(D(game, "composed") ?? 0),
+            Over = game.ValueKind == JsonValueKind.Object && O(game, "over").ValueKind == JsonValueKind.String ? O(game, "over").GetString() : null,
             Fps = D(root, "fps"), Low1 = D(root, "low1"), Low01 = D(root, "low01"), Frametime = D(root, "frametime"), Pacing = D(root, "pacing"),
             GpuTemp = D(gpu, "temp"), GpuLoad = D(gpu, "load"), CpuTemp = D(cpu, "temp"), CpuLoad = cpuLoad,
             RamUsed = D(ram, "used"), RamTotal = D(ram, "total"), GameRam = D(O(ram, "game"), "gb"),

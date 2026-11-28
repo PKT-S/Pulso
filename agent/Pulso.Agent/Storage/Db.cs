@@ -14,10 +14,13 @@ public sealed class Db : IDisposable
     private readonly SqliteConnection _c;
     private readonly object _lock = new();
 
-    public Db()
+    public Db() : this(File, ensureFolder: true) { }
+
+    /// <summary>A database at another path (the tests use a temporary one).</summary>
+    internal Db(string file, bool ensureFolder = false)
     {
-        Security.EnsureDataFolder();
-        _c = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = File, Pooling = false }.ToString());
+        if (ensureFolder) Security.EnsureDataFolder();
+        _c = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = file, Pooling = false }.ToString());
         _c.Open();
         Exec("""
             PRAGMA journal_mode = WAL;
@@ -51,11 +54,32 @@ public sealed class Db : IDisposable
         AddColumn("samples", "cond", "INTEGER");
         AddColumn("sessions", "composed", "REAL");
         AddColumn("sessions", "sensor_duty", "REAL");
+        // Before/after markers (2026-11-28): RAM speed, the game's own version, Windows' build.
+        AddColumn("sessions", "ram_speed", "INTEGER");
+        AddColumn("sessions", "game_version", "TEXT");
+        AddColumn("sessions", "os_build", "TEXT");
+        // PC latency of NVIDIA Reflex games (2026-11-28).
+        AddColumn("samples", "pc_lat", "REAL");
+        AddColumn("sessions", "pc_latency", "REAL");
+        // The game's graphics settings at the start ("key=value" lines), for the before/after markers (2026-11-28).
+        AddColumn("sessions", "game_settings", "TEXT");
+        // Temperatures under the same load (GPU at 90 % or more), to see them creep up over months: dust, old thermal paste
+        // or a warmer room. -1 = the session never had that load. Worked out once for older sessions.
+        AddColumn("sessions", "gpu_hot", "REAL");
+        AddColumn("sessions", "cpu_hot", "REAL");
+        AddColumn("sessions", "net_link", "TEXT");
+        Exec("""
+            UPDATE sessions SET gpu_hot = COALESCE((SELECT AVG(sa.gpu_temp) FROM samples sa WHERE sa.session_id = sessions.id AND sa.gpu_load >= 90 AND sa.gpu_temp IS NOT NULL), -1),
+                                cpu_hot = COALESCE((SELECT AVG(sa.cpu_temp) FROM samples sa WHERE sa.session_id = sessions.id AND sa.gpu_load >= 90 AND sa.cpu_temp IS NOT NULL), -1)
+            WHERE gpu_hot IS NULL AND end_ms IS NOT NULL
+            """);
         Exec("""
             CREATE TABLE IF NOT EXISTS drivers(session_id INTEGER NOT NULL, name TEXT NOT NULL, count INTEGER, total_ms REAL, max_ms REAL, over1 INTEGER, over4 INTEGER);
             CREATE INDEX IF NOT EXISTS drivers_session ON drivers(session_id);
             CREATE TABLE IF NOT EXISTS procs(session_id INTEGER NOT NULL, name TEXT NOT NULL, normal REAL, at_stutters REAL, flagged INTEGER, stutters INTEGER);
             CREATE INDEX IF NOT EXISTS procs_session ON procs(session_id);
+            CREATE TABLE IF NOT EXISTS covers(session_id INTEGER NOT NULL, t REAL NOT NULL, mode INTEGER, game_class TEXT, fills INTEGER, windows TEXT);
+            CREATE INDEX IF NOT EXISTS covers_session ON covers(session_id);
             """);
         // Until 2026-11-28 a stutter was put on a driver from the busiest CPU's whole DPC time, which on CPU 0 is never
         // small: every such "Driver" was a false positive (no driver held a CPU more than 1.5 ms). Relabelled once.

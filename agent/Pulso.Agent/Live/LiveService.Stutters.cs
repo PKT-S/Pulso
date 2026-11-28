@@ -20,7 +20,7 @@ public sealed partial class LiveService
 
     private sealed record Pending(FrameHub.BoxFrame F, double Median, long Id, long Arrived, bool Precise,
                                   double? Ping, double? PingMedian, string Server, double? Vram, double? VramTotal,
-                                  double? HardFaults, bool RamTight, string? RamOther, double? RamAvailable);
+                                  double? HardFaults, bool RamTight, string? RamOther, double? RamAvailable, double? Down, double? Up);
 
     /// <summary>On PresentMon's thread: the stutter appears live straight away; the analysis comes later.</summary>
     private void OnStutter(FrameHub.BoxFrame f, double median)
@@ -41,7 +41,8 @@ public sealed partial class LiveService
         var other = _mem.TopOther;
         var gpu = _reading?.Gpu;
         var p = new Pending(f, median, id, now, _hub.Last.Precise, _net.CurrentPing, _net.RecentMedian(), _net.Server?.ToString() ?? "1.1.1.1",
-            gpu?.Vram, gpu?.VramTotal, _mem.GameHardFaults, tight, other is { Gb: >= 1 } o ? $"{o.Name} ocupaba {o.Gb:0.0} GB" : null, mem.Available);
+            gpu?.Vram, gpu?.VramTotal, _mem.GameHardFaults, tight, other is { Gb: >= 1 } o ? $"{o.Name} ocupaba {o.Gb:0.0} GB" : null, mem.Available,
+            _net.Rate.Down, _net.Rate.Up);
         lock (_pendLock) { if (_pending.Count < 64) _pending.Add(p); }
     }
 
@@ -71,6 +72,7 @@ public sealed partial class LiveService
         var frames = _hub.Box(f.Qpc - 2 * Sec, f.Qpc + 2 * Sec);
         var dpc = _dpc.Window(f.Qpc, f.EndQpc);
         var unusual = _procs.Unusual(f.EndQpc, count: _rec.Active);
+        var upkeep = _procs.Maintenance(f.EndQpc);
         var overlap = AgentActivity.Overlap(f.Qpc, f.EndQpc);
         int before = Majority(frames, f.Qpc - Sec, f.Qpc - 1), after = Majority(frames, f.Qpc, f.Qpc + Sec);
         double? cb = N(f.CpuBusy), cw = N(f.CpuWait), gb = N(f.GpuBusy), gw = N(f.GpuWait);
@@ -81,6 +83,9 @@ public sealed partial class LiveService
         {
             cause = "Pico de ping";
             detail = p.Ping is null ? $"ping perdido con {p.Server}" : $"{p.Ping:0} ms con {p.Server} (normal {pm:0} ms)";
+            // a game needs well under 1 Mb/s: more than that is something else filling the line (bufferbloat)
+            if (p.Down >= 10 || p.Up >= 3)
+                detail += $"; el PC estaba {(p.Down >= 10 ? $"descargando {p.Down:0} Mb/s" : $"subiendo {p.Up:0} Mb/s")} a la vez (otra descarga o una actualización llenaba la conexión)";
         }
         else if (gb is { } g && g >= ms * 0.8)
         {
@@ -105,6 +110,11 @@ public sealed partial class LiveService
         {
             cause = "Espera al presentar";
             detail = $"el juego esperó {w:0.#} ms a que Windows aceptara el frame (cola de la GPU llena o Windows ocupado)";
+        }
+        else if (upkeep is { } up)
+        {
+            cause = "Mantenimiento de Windows";
+            detail = $"{up.What} ({up.Name}) usaba {up.Pct:0} % de un núcleo";
         }
         else if (unusual is { } u)
         {
@@ -155,6 +165,29 @@ public sealed partial class LiveService
         }
         _rec.Stutter(new SessionRecorder.StutterRow(f.Qpc, p.Precise, ms, cause, detail, cb, cw, gb, gw, f.Mode,
             dpc?.ExcessMs is { } wm ? Math.Round(wm, 2) : null, /* above that CPU's usual (raw before 2026-11-28) */ driver ?? dpc?.TopDriver, overlap, _exp.Condition, box));
+    }
+
+    private volatile string? _over;
+
+    /// <summary>Windows changed how it shows the game: note what was over it at that moment.</summary>
+    private void OnModeChanged(byte mode, long qpc)
+    {
+        var pid = _hub.TrackedPid;
+        if (pid == 0) return;
+        _ = Task.Run(() =>
+        {
+            try
+            {
+                if (mode != 2) _over = null;
+                if (Games.Covers.Take(pid, mode) is not { } snap) return;
+                if (mode == 2) _over = snap.Above.FirstOrDefault(w => w.New)?.Exe;
+                _rec.Cover(qpc, snap);
+                if (mode == 2)
+                    _log.LogInformation("Composed from now on; over the game: {Windows}",
+                        snap.Above.Count == 0 ? "nothing" : string.Join(", ", snap.Above.Select(w => $"{w.Exe}/{w.Class}{(w.New ? " (new)" : "")}")));
+            }
+            catch (Exception e) { _log.LogDebug(e, "cover snapshot failed"); }
+        });
     }
 
     private static double? N(float v) => float.IsNaN(v) ? null : Math.Round(v, 2);

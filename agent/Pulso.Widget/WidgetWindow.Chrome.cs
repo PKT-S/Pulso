@@ -20,7 +20,7 @@ public sealed partial class WidgetWindow
         {
             var edges = Edges(e.GetPosition(this));
             Tr($"down pos={e.GetPosition(this)} edges={edges} clicks={e.ClickCount}");
-            if (e.ClickCount == 2 && edges == 0) { OpenDashboard(); return; }
+            if (e.ClickCount == 2 && edges == 0) { FullSize(); return; }
             if (_set.Locked) return;
             GetCursorPos(out _dragFrom); GetWindowRect(Hwnd, out _dragRect);
             _edges = edges; _dragging = true; _moved = false; CaptureMouse(); e.Handled = true;
@@ -68,9 +68,33 @@ public sealed partial class WidgetWindow
             return mi;
         }
         menu.Items.Add(Item("Análisis", Analysis));
-        menu.Items.Add(Item("Abrir la web de Pulso", OpenDashboard));
+        menu.Items.Add(Item("Cómo funciona Pulso", Welcome));
         menu.Items.Add(new Separator());
-        menu.Items.Add(Item("Avisos en partida", () => { _set.Alerts = !_set.Alerts; Save(); }, _set.Alerts));
+        // in-game alerts: all on or off, each kind, and the temperature limits
+        var alerts = new MenuItem { Header = "Avisos en partida", Foreground = Palette.Brush(Palette.Text) };
+        menu.Opened += (_, _) =>
+        {
+            alerts.Items.Clear();
+            alerts.Items.Add(Item("Activados", () => { _set.Alerts = !_set.Alerts; Save(); }, _set.Alerts));
+            alerts.Items.Add(new Separator());
+            MenuItem Limit(string name, int[] options, Func<int> get, Action<int> set)
+            {
+                var m = new MenuItem { Header = name + (get() == 0 ? ": nunca" : $": desde {get()} °C"), Foreground = Palette.Brush(Palette.Text), IsEnabled = _set.Alerts };
+                foreach (var o in options.Append(0)) { var v = o; m.Items.Add(Item(v == 0 ? "Nunca" : $"{v} °C", () => { set(v); Save(); }, get() == v)); }
+                return m;
+            }
+            alerts.Items.Add(Limit("Temperatura de la GPU", [80, 85, 90], () => _set.AlertGpuTemp, v => _set.AlertGpuTemp = v));
+            alerts.Items.Add(Limit("Temperatura de la CPU", [85, 88, 95], () => _set.AlertCpuTemp, v => _set.AlertCpuTemp = v));
+            foreach (var (k, label) in new[] { ("ram", "RAM casi llena"), ("vram", "VRAM casi llena"), ("ping", "Ping disparado"), ("loss", "Pérdida de paquetes"),
+                                               ("streak", "Racha de tirones"), ("composed", "Windows componiendo el juego") })
+            {
+                var kind = k;
+                var mi = Item(label, () => { if (!_set.AlertsOff.Remove(kind)) _set.AlertsOff.Add(kind); Save(); }, !_set.AlertsOff.Contains(kind));
+                mi.IsEnabled = _set.Alerts;
+                alerts.Items.Add(mi);
+            }
+        };
+        menu.Items.Add(alerts);
         var key = new MenuItem { Header = "Marcar un momento", IsEnabled = false, Foreground = Palette.Brush(Palette.Muted) };
         menu.Opened += (_, _) => key.Header = _markKey is { } k ? $"Marcar un momento: {k}" : "Marcar un momento: otro programa usa las teclas";
         menu.Items.Add(key);
@@ -95,16 +119,11 @@ public sealed partial class WidgetWindow
         menu.Items.Add(op);
         menu.Items.Add(Item("Siempre encima", () => { _set.Topmost = !_set.Topmost; Topmost = _set.Topmost; Save(); }, _set.Topmost));
         menu.Items.Add(Item("Fijar posición", () => { _set.Locked = !_set.Locked; Save(); }, _set.Locked));
-        menu.Items.Add(Item("Vista completa, como la web", FullSize));
+        menu.Items.Add(Item("Vista completa", FullSize));
         menu.Items.Add(Item("Restablecer tamaño", ResetSize));
         menu.Items.Add(new Separator());
         menu.Items.Add(Item("Cerrar widget", Close));
         return menu;
-    }
-
-    private static void OpenDashboard()
-    {
-        try { Process.Start(new ProcessStartInfo("http://127.0.0.1:7461/#/live") { UseShellExecute = true }); } catch { /* no browser */ }
     }
 
     private void Save()

@@ -27,6 +27,16 @@ public sealed class SessionRow
     public string? Driver { get; init; }
     public double? GameRamMax { get; init; }
     public double? RamMax { get; init; }
+    public int? RamSpeed { get; init; }
+    public string? GameVersion { get; init; }
+    public string? OsBuild { get; init; }
+    /// <summary>Average PC latency (NVIDIA Reflex games only), ms.</summary>
+    public double? PcLatency { get; init; }
+    /// <summary>GPU and CPU temperature while the GPU was at 90 % or more.</summary>
+    public double? GpuHot { get; init; }
+    public double? CpuHot { get; init; }
+    /// <summary>"cable" or "wifi" (null: not known).</summary>
+    public string? NetLink { get; init; }
     public DateTime End => Start.AddMinutes(Minutes);
     public DateTime Day => Start.Date;
     public double StuttersPerHour => Minutes > 0 ? Stutters / (Minutes / 60) : 0;
@@ -57,10 +67,23 @@ public readonly record struct BoxFrame(double T, double Ms, double CpuBusy, doub
 /// <summary>The 2 s before and after a stutter, and how long drivers held the busiest CPU in each 10 ms.</summary>
 public sealed record BoxData(List<BoxFrame> Frames, double LaneFrom, double LaneSlot, double[] Lane);
 
+/// <summary>A clip saved during a session: when it ends (seconds into the session), how long it is, its file.</summary>
+public sealed record ClipRow(double End, double? Seconds, string Name, string Path)
+{
+    public double Start => Math.Max(0, End - (Seconds ?? 90));
+}
+
+/// <summary>One match of a session (cut at loading screens): from/to in seconds into the session.</summary>
+public sealed record MatchRow(int N, double From, double To, double Minutes, double? Fps, double? Low1, int Stutters, double PerMinute);
+
 /// <summary>What drivers and other programs did over a session (/api/sessions/{id}/causes).</summary>
 public sealed record CausesData(List<(string Name, long Count, double TotalMs, double MaxMs, long Over1)> Drivers,
                                 List<(string Name, double Normal, double AtStutters, int Flagged)> Procs,
-                                double? Composed, double? SensorDuty, double Seconds, int Precise, int DuringSensors);
+                                double? Composed, double? SensorDuty, double Seconds, int Precise, int DuringSensors, List<CoverEvent>? Covers = null);
+
+/// <summary>A change in how Windows showed the game (1 alone on the screen, 2 composed) and the windows over it then.</summary>
+public sealed record CoverEvent(double T, int Mode, bool Fills, List<CoverWin> Above);
+public sealed record CoverWin(string Exe, string Class, bool Topmost, double Cover, bool New);
 
 /// <summary>The causes of the stutters analysed in a period, the older ones (not analysed), and the drivers' totals.</summary>
 public sealed record PeriodCauses(List<(string Cause, int N)> Causes, int Older, List<(string Name, double MsPerMin, double MaxMs)> Drivers);
@@ -94,10 +117,10 @@ public sealed class SeriesData
 public sealed record GameInfo(string Id, string Name, string Short, Color Color, bool HasIcon = false);
 
 /// <summary>The play history, read from the agent (only GETs: the widget never writes to it), and what the analysis
-/// page works out from it. Mirrors web/src/data/history.ts.</summary>
+/// page works out from it. (Once mirrored the web dashboard's history.ts.)</summary>
 public static class History
 {
-    private static readonly HttpClient Http = new() { BaseAddress = new Uri("http://127.0.0.1:7461/"), Timeout = TimeSpan.FromSeconds(8) };
+    private static readonly HttpClient Http = new(AgentPipe.Handler, disposeHandler: false) { BaseAddress = AgentPipe.Base, Timeout = TimeSpan.FromSeconds(8) };
     public const int DaysOfHistory = 182;
     public static readonly Color[] GamePalette = new[] { "#3987e5", "#d95926", "#199e70", "#c98500", "#d55181", "#2f9e2f", "#9085e9", "#e66767" }.Select(Palette.Hex).ToArray();
 
@@ -153,6 +176,9 @@ public static class History
         {
             var rows = Synthetic.On ? Synthetic.Sessions() : await LoadRows();
             Set(rows);
+            // the games' own settings changes, worked out by the agent (it keeps the settings of each session)
+            var settings = Synthetic.On ? Synthetic.SettingsChanges() : await LoadSettingsChanges();
+            Changes = [.. Changes, .. settings.Where(c => rows.Any(r => r.Game == c.Game))];
             return true;
         }
         catch { return false; }
@@ -169,6 +195,7 @@ public static class History
                 Start = DateTimeOffset.FromUnixTimeMilliseconds((long)(r.N("start") ?? 0)).LocalDateTime, Minutes = r.N("minutes") ?? 0,
                 Fps = r.N("fps"), Low = r.N("low"), Low01 = r.N("low01"), GpuMax = r.N("gpuMax"), CpuMax = r.N("cpuMax"), Ping = r.N("ping"),
                 Stutters = (int)(r.N("stutters") ?? 0), Server = r.S("server"), Driver = r.S("driver"), GameRamMax = r.N("gameRamMax"), RamMax = r.N("ramMax"),
+                RamSpeed = r.N("ramSpeed") is { } rs ? (int)rs : null, GameVersion = r.S("gameVersion"), OsBuild = r.S("osBuild"), PcLatency = r.N("pcLatency"), GpuHot = r.N("gpuHot"), CpuHot = r.N("cpuHot"), NetLink = r.S("netLink"),
             });
         return list;
     }
@@ -193,6 +220,7 @@ public static class History
             if (prev is not null && s.Driver != prev) DriverDay = s.Day;
             prev = s.Driver;
         }
+        Changes = FindChanges(rows);
         Loaded = true;
     }
 
@@ -255,6 +283,45 @@ public static class History
         catch { return null; }
     }
 
+    /// <summary>Every stutter of every session (for the CSV export).</summary>
+    public static async Task<List<(long Session, double T, double Ms, string Cause, string Detail)>> AllEvents()
+    {
+        if (Synthetic.On) return [.. Sessions.Take(3).SelectMany(s => Enumerable.Range(0, 5).Select(i => (s.Id, i * 60.0, 30.0 + i, "Pico de CPU", "el juego tardó en preparar el frame")))];
+        using var doc = JsonDocument.Parse(await Http.GetStringAsync("api/export/events"));
+        return [.. doc.RootElement.EnumerateArray().Select(e => ((long)(e.N("s") ?? 0), e.N("t") ?? 0, e.N("ms") ?? 0, e.S("cause") ?? "", e.S("detail") ?? ""))];
+    }
+
+    /// <summary>The clips saved during the session (from the Videos folder).</summary>
+    public static async Task<List<ClipRow>> Clips(long session)
+    {
+        if (Synthetic.On) return Synthetic.Clips(Sessions.First(x => x.Id == session));
+        try
+        {
+            using var resp = await Http.GetAsync($"api/sessions/{session}/clips");
+            if (!resp.IsSuccessStatusCode) return [];
+            using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync());
+            if (doc.RootElement.ValueKind != JsonValueKind.Array) return [];
+            return doc.RootElement.EnumerateArray().Select(c => new ClipRow(c.N("end") ?? 0, c.N("seconds"), c.S("name") ?? "", c.S("path") ?? "")).ToList();
+        }
+        catch { return []; }
+    }
+
+    /// <summary>The session's matches (empty when it was one stretch of play).</summary>
+    public static async Task<List<MatchRow>> Matches(long session)
+    {
+        if (Synthetic.On) return Synthetic.Matches(Sessions.First(x => x.Id == session));
+        try
+        {
+            using var resp = await Http.GetAsync($"api/sessions/{session}/matches");
+            if (!resp.IsSuccessStatusCode) return [];
+            using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync());
+            if (doc.RootElement.ValueKind != JsonValueKind.Array) return [];
+            return doc.RootElement.EnumerateArray().Select(m => new MatchRow((int)(m.N("n") ?? 0), m.N("from") ?? 0, m.N("to") ?? 0, m.N("minutes") ?? 0,
+                m.N("fps"), m.N("low1"), (int)(m.N("stutters") ?? 0), m.N("perMinute") ?? 0)).ToList();
+        }
+        catch { return []; }
+    }
+
     public static async Task<CausesData?> Causes(long session)
     {
         if (Synthetic.On) return Synthetic.Causes(Sessions.First(x => x.Id == session));
@@ -268,7 +335,9 @@ public static class History
             var procs = r.A("procs").Select(p => (p.S("name") ?? "?", p.N("normal") ?? 0, p.N("atStutters") ?? 0, (int)(p.N("flagged") ?? 0))).ToList();
             var pr = r.O("precise");
             if (drivers.Count == 0 && procs.Count == 0 && r.N("composed") is null) return null; // recorded before the analysis existed
-            return new CausesData(drivers, procs, r.N("composed"), r.N("sensorDuty"), r.N("seconds") ?? 0, (int)(pr.N("stutters") ?? 0), (int)(pr.N("duringSensors") ?? 0));
+            var covers = r.A("covers").Select(c => new CoverEvent(c.N("t") ?? 0, (int)(c.N("mode") ?? 0), c.B("fills"),
+                c.A("above").Select(w => new CoverWin(w.S("exe") ?? "?", w.S("class") ?? "", w.B("topmost"), w.N("cover") ?? 0, w.B("new"))).ToList())).ToList();
+            return new CausesData(drivers, procs, r.N("composed"), r.N("sensorDuty"), r.N("seconds") ?? 0, (int)(pr.N("stutters") ?? 0), (int)(pr.N("duringSensors") ?? 0), covers);
         }
         catch { return null; }
     }
@@ -402,6 +471,94 @@ public static class History
             if (days.GetValueOrDefault(Today.AddDays(-i)) > 0) best = Math.Max(best, ++run); else run = 0;
         }
         return best;
+    }
+
+    /// <summary>Something that changed between two sessions: the driver, the RAM's speed, Windows, or one game's version
+    /// (Game set). Day is the first session with the new value.</summary>
+    public sealed record Change(DateTime Day, string Kind, string? Game, string From, string To)
+    {
+        public string Label => Kind switch
+        {
+            "driver" => "Driver nuevo",
+            "ram" => $"RAM a {To}",
+            "windows" => "Windows actualizado",
+            "settings" => "Ajustes cambiados",
+            _ => "Juego actualizado",
+        };
+        public string Long => Kind switch
+        {
+            "driver" => $"el driver {To}",
+            "ram" => $"poner la RAM a {To} MT/s",
+            "windows" => $"la actualización de Windows ({To})",
+            "settings" => $"cambiar los ajustes gráficos ({To})",
+            _ => $"la versión {To} del juego",
+        };
+    }
+
+    public static List<Change> Changes { get; private set; } = [];
+
+    private static async Task<List<Change>> LoadSettingsChanges()
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(await Http.GetStringAsync("api/settings-changes"));
+            if (doc.RootElement.ValueKind != JsonValueKind.Array) return [];
+            return doc.RootElement.EnumerateArray().Select(c =>
+            {
+                var diffs = c.A("changes").Select(d => (Key: d.S("key") ?? "", From: d.S("from"), To: d.S("to"))).ToList();
+                var day = DateTimeOffset.FromUnixTimeMilliseconds((long)(c.N("start") ?? 0)).LocalDateTime.Date;
+                return new Change(day, "settings", c.S("exe") ?? "", "", SettingsText(diffs));
+            }).ToList();
+        }
+        catch { return []; }
+    }
+
+    /// <summary>"sombras 3→1, bloom true→false" from the changed keys (their last part, without the usual prefixes).</summary>
+    public static string SettingsText(List<(string Key, string? From, string? To)> diffs)
+    {
+        static string Name(string k)
+        {
+            var n = k;
+            foreach (var p in new[] { "setting.", "sg.", "r_citadel_", "r_" }) if (n.StartsWith(p, StringComparison.OrdinalIgnoreCase)) n = n[p.Length..];
+            var dot = n.LastIndexOf('.');
+            return (dot >= 0 ? n[(dot + 1)..] : n).Replace('_', ' ');
+        }
+        var shown = diffs.Take(3).Select(d => $"{Name(d.Key)} {d.From ?? "—"}→{d.To ?? "—"}");
+        return string.Join(", ", shown) + (diffs.Count > 3 ? $" y {diffs.Count - 3} más" : "");
+    }
+
+    private static List<Change> FindChanges(List<SessionRow> rows)
+    {
+        var list = new List<Change>();
+        void Track(string kind, Func<SessionRow, string?> of, IEnumerable<SessionRow> rs, string? game = null)
+        {
+            string? prev = null;
+            foreach (var s in rs)
+            {
+                if (of(s) is not { } v) continue;
+                if (prev is not null && v != prev) list.Add(new Change(s.Day, kind, game, prev, v));
+                prev = v;
+            }
+        }
+        Track("driver", s => s.Driver, rows);
+        Track("ram", s => s.RamSpeed?.ToString(), rows);
+        Track("windows", s => s.OsBuild, rows);
+        foreach (var g in rows.GroupBy(s => s.Game)) Track("game", s => s.GameVersion, g, g.Key);
+        return list;
+    }
+
+    /// <summary>The changes to mark for one game (or for all of them): the PC's, and that game's own updates.</summary>
+    public static List<Change> ChangesFor(string? game) => Changes.Where(c => c.Game is null || c.Game == game).ToList();
+
+    /// <summary>One game's average before and after a day (3 sessions or more on each side).</summary>
+    public static DriverChange? EffectSince(string game, bool low, DateTime day)
+    {
+        var rows = Sessions.Where(s => s.Game == game && (low ? s.Low : s.Fps) is not null).ToList();
+        var before = rows.Where(s => s.Start < day).ToList();
+        var after = rows.Where(s => s.Start >= day).ToList();
+        if (before.Count < 3 || after.Count < 3) return null;
+        double b = Math.Round(before.Average(s => (low ? s.Low : s.Fps) ?? 0)), a = Math.Round(after.Average(s => (low ? s.Low : s.Fps) ?? 0));
+        return new DriverChange(b, a, (a - b) / b);
     }
 
     public sealed record DriverChange(double Before, double After, double Change);

@@ -9,7 +9,7 @@ using System.Windows.Shapes;
 namespace Pulso.Widget;
 
 /// <summary>
-/// The dashboard's «En vivo» page (web/src/views/Live.tsx and RamCard.tsx), rebuilt natively: the same six cards with the
+/// The «En vivo» page (once the web dashboard's Live view), native: the same six cards with the
 /// same figures, words and motion. Laid out at the dashboard's own pixel sizes and scaled as a whole to the window:
 /// a two-row cockpit when the widget is wide, four rows when it is tall (a portrait screen).
 /// </summary>
@@ -486,7 +486,10 @@ public sealed class FullView : Grid
         _low1.Set(r.N("low1"), fps is > 0 && r.N("low1") is { } l1 ? l1 / fps : null);
         _low01.Set(r.N("low01"), fps is > 0 && r.N("low01") is { } l01 ? l01 / fps : null);
         _ftAvg.Set(r.N("frametime"));
-        _lat.Set(r.N("latency"));
+        // with NVIDIA Reflex the game reports its whole PC latency (input to screen); otherwise, from frame start to screen
+        var pcl = r.N("pcLatency");
+        _lat.Label = pcl is null ? "Latencia" : "Latencia de PC";
+        _lat.Set(pcl ?? r.N("latency"));
         _ftChart.PushFrames(snap.Pid, snap.Frames);
         var showChart = hasGame && _ftChart.HasData;
         _ftChart.Visibility = showChart ? Visibility.Visible : Visibility.Hidden;

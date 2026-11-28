@@ -22,7 +22,41 @@ public static partial class Diagnosis
     [GeneratedRegex(@"\(([^()\s]+?\.exe) usaba (\d+) %")]
     private static partial Regex BusyRx();
 
-    public static Result Of(SessionRow s, SeriesData d, History.Averages? avg, List<double> marks, double? composed = null)
+    /// <summary>What appeared over the game each time Windows started composing it; <paramref name="who"/> the usual one.</summary>
+    private static string CoverText(List<CoverEvent>? covers, out string? who)
+    {
+        who = null;
+        var starts = covers?.Where(c => c.Mode == 2).ToList() ?? [];
+        if (starts.Count == 0) return "";
+        var culprits = starts.SelectMany(c => c.Above.Where(w => w.New).Select(w => w.Exe).Distinct()).GroupBy(x => x, StringComparer.OrdinalIgnoreCase)
+            .OrderByDescending(g => g.Count()).ToList();
+        var times = starts.Count == 1 ? "la vez que empezó" : $"las {starts.Count} veces que empezó";
+        if (culprits.Count == 0)
+            return starts.All(c => c.Fills)
+                ? $" En {times} no apareció ninguna ventana nueva encima del juego."
+                : $" En {times} el juego no ocupaba toda la pantalla (modo ventana).";
+        who = OverlayName(culprits[0].Key);
+        var n = culprits[0].Count();
+        return $" Lo que apareció encima del juego al empezar: {who}" + (starts.Count > 1 ? $" ({n} de {starts.Count} veces)" : "") +
+               (culprits.Count > 1 ? $"; también {string.Join(", ", culprits.Skip(1).Take(2).Select(g => OverlayName(g.Key)))}." : ".");
+    }
+
+    public static string OverlayName(string exe) => exe.ToLowerInvariant() switch
+    {
+        "nvidia overlay.exe" or "nvidia share.exe" => "la superposición de NVIDIA",
+        "discord.exe" => "la superposición de Discord",
+        "gameoverlayui.exe" or "gameoverlayui64.exe" or "steamwebhelper.exe" or "steam.exe" => "la superposición de Steam",
+        "gamebar.exe" or "gamebarftserver.exe" or "xboxgamebarwidgets.exe" => "Xbox Game Bar",
+        "shellexperiencehost.exe" or "shellhost.exe" => "un aviso de Windows",
+        "explorer.exe" => "la barra de tareas o una ventana del Explorador",
+        "amdow.exe" or "radeonsoftware.exe" => "la superposición de AMD",
+        "razerappengine.exe" or "razer synapse 3.exe" or "razercortex.exe" => "un aviso de Razer",
+        "pulso.widget.exe" => "el widget de Pulso",
+        "widgetboard.exe" => "el panel de widgets de Windows",
+        _ => exe,
+    };
+
+    public static Result Of(SessionRow s, SeriesData d, History.Averages? avg, List<double> marks, double? composed = null, List<CoverEvent>? covers = null, List<MatchRow>? matches = null, List<ClipRow>? clips = null)
     {
         var items = new List<Item>();
         var tryList = new List<string>();
@@ -61,6 +95,71 @@ public static partial class Diagnosis
             items.Add(new(kind, "Tirones", text, worst?.T));
         }
 
+        // ---- temperatures under the same load, against the first weeks of history (any game: it is the same PC)
+        if (s.GpuHot is not null || s.CpuHot is not null)
+        {
+            var early = History.Sessions.Where(x => x.Id != s.Id && x.Start <= s.Start.AddDays(-45)).OrderBy(x => x.Start).Take(8).ToList();
+            string? Drift(string what, double? now, Func<SessionRow, double?> of)
+            {
+                var past = early.Select(of).Where(v => v is not null).Select(v => v!.Value).OrderBy(v => v).ToList();
+                if (now is not { } n || past.Count < 3) return null;
+                var then = past[past.Count / 2];
+                return n - then >= 5 ? $"la {what} va a {Palette.Num(n, 0)} °C con la GPU al máximo, frente a {Palette.Num(then, 0)} °C hace unos meses" : null;
+            }
+            var parts = new[] { Drift("GPU", s.GpuHot, x => x.GpuHot), Drift("CPU", s.CpuHot, x => x.CpuHot) }.Where(p => p is not null).ToList();
+            if (parts.Count > 0)
+            {
+                items.Add(new(Kind.Warn, "Temperatura con el tiempo",
+                    $"Con la misma carga, {string.Join(" y ", parts)}. Puede ser polvo en los ventiladores, pasta térmica gastada o, simplemente, más calor en la habitación."));
+                tryList.Add("Limpia el polvo de los ventiladores y filtros; si sigue igual con la habitación fresca, revisa la pasta térmica.");
+            }
+        }
+
+        // ---- PC latency (NVIDIA Reflex games report it): how it compares with your other sessions of this game
+        if (s.PcLatency is { } pl)
+        {
+            var others = History.Sessions.Where(x => x.Game == s.Game && x.Id != s.Id && x.PcLatency is not null).Select(x => x.PcLatency!.Value).ToList();
+            var usual = others.Count >= 2 ? others.OrderBy(v => v).ElementAt(others.Count / 2) : (double?)null;
+            var vs = usual is { } u ? Math.Abs(pl - u) < u * 0.1 ? $", como de costumbre ({Palette.Num(u, 0)} ms)" : $", frente a {Palette.Num(u, 0)} ms de costumbre" : "";
+            var kind = usual is { } uu && pl > uu * 1.25 ? Kind.Warn : Kind.Info;
+            // far more than a few frames' worth: frames are waiting in a queue, which is what Reflex removes
+            var frameMs = s.Fps is > 0 and var f ? 1000 / f : (double?)null;
+            if (frameMs is { } fm && pl >= 20 && pl > fm * 3)
+            {
+                kind = Kind.Warn;
+                tryList.Add($"Activa NVIDIA Reflex («On + Boost») en los ajustes gráficos del juego: tu latencia de PC ({Palette.Num(pl, 0)} ms) es de más de {Palette.Num(pl / fm, 0)} frames, señal de que se acumulan en cola.");
+            }
+            items.Add(new(kind, "Latencia de PC",
+                $"Del clic a la imagen en pantalla pasaron {Palette.Num(pl, 0)} ms de media{vs}. La da el propio juego con NVIDIA Reflex: " +
+                "sube cuando la GPU va al 100 % o el juego encola frames."));
+        }
+
+        // ---- the clips: did one of them catch stutters?
+        if (clips is { Count: > 0 })
+        {
+            var caught = clips.Select(c => (c, n: d.Events.Count(e => e.T >= c.Start && e.T <= c.End && e.Ms < 500), worst: d.Events.Where(e => e.T >= c.Start && e.T <= c.End && e.Ms < 500).MaxBy(e => e.Ms)))
+                .Where(x => x.n > 0).OrderByDescending(x => x.worst!.Ms).ToList();
+            if (caught.Count > 0)
+            {
+                var (c, n, w) = caught[0];
+                items.Add(new(Kind.Info, $"Tu clip de {Fmt.Mmss(c.Start)}",
+                    $"Guardaste {clips.Count} {Fmt.Plural(clips.Count, "clip", "clips")}; este pilló {n} {Fmt.Plural(n, "tirón", "tirones")}, el peor de {Palette.Num(w!.Ms, 0)} ms ({Low(w.Cause)}). " +
+                    "Al verlo sabrás qué pasaba en el juego justo entonces.", w.T));
+            }
+        }
+
+        // ---- one match far worse than the others (the rest of the session was fine)
+        if (matches is { Count: >= 2 } && matches.Where(m => m.Low1 is not null).ToList() is { Count: >= 2 } ml)
+        {
+            var worst = ml.MinBy(m => m.Low1)!;
+            var others = ml.Where(m => m != worst).Select(m => m.Low1!.Value).OrderBy(v => v).ToList();
+            var usual = others[others.Count / 2];
+            if (worst.Low1 < usual * 0.8)
+                items.Add(new(Kind.Warn, $"Partida {worst.N} de {ml.Count}",
+                    $"Su 1% low fue de {Palette.Num(worst.Low1, 0)} FPS, frente a {Palette.Num(usual, 0)} en las demás partidas de la sesión, con {Palette.Num(worst.PerMinute, 1)} tirones por minuto. " +
+                    "Si solo pasó en esa, fue algo de esa partida (mapa, momento de la partida o algo que se abrió), no del PC.", worst.From));
+        }
+
         // ---- how Windows showed the game: composed (something over it) against the game alone on the screen
         var precise = d.Events.Where(e => e.Precise && e.Ms < 500 && e.Mode > 0).ToList();
         if (composed is { } comp && comp > 0.001 && comp < 0.999 && precise.Count >= 20 && s.Minutes > 0)
@@ -71,8 +170,10 @@ public static partial class Diagnosis
             {
                 items.Add(new(Kind.Bad, "Presentación",
                     $"Windows compuso el juego el {Pct(comp)} del tiempo (algo encima de él, o sin pantalla completa) y ahí hubo {Palette.Num(rc, 1)} tirones por minuto, " +
-                    $"frente a {Palette.Num(rf, 1)} con la pantalla para él solo: {nc} de los {precise.Count} tirones."));
-                tryList.Add("Busca qué se pone encima del juego: superposiciones (Discord, Steam, NVIDIA, Xbox Game Bar), avisos de Windows o el modo ventana sin bordes.");
+                    $"frente a {Palette.Num(rf, 1)} con la pantalla para él solo: {nc} de los {precise.Count} tirones." + CoverText(covers, out var who)));
+                tryList.Add(who is not null
+                    ? $"Quita {who} de encima del juego (desactívalo o ciérralo mientras juegas) y vuelve a mirar los tirones."
+                    : "Busca qué se pone encima del juego: superposiciones (Discord, Steam, NVIDIA, Xbox Game Bar), avisos de Windows o el modo ventana sin bordes.");
             }
         }
 
@@ -90,6 +191,7 @@ public static partial class Diagnosis
                 "Cambio de presentación" => "Windows cambió cómo muestra el juego (una ventana o un aviso encima, o salir de pantalla completa)",
                 "Espera al presentar" => "el juego esperó a que Windows aceptara el frame",
                 "Segundo plano" => "otro programa usaba mucha más CPU de lo normal justo entonces",
+                "Mantenimiento de Windows" => "Windows Update, el antivirus u otra tarea de Windows trabajaba en ese momento",
                 "Pico de GPU" => "la GPU tardó en dibujar el frame",
                 "Pico de ping" => "la red: el ping se disparó",
                 var k when k.StartsWith("Carga", StringComparison.OrdinalIgnoreCase) => "cargas del juego (lectura de disco)",
@@ -98,6 +200,11 @@ public static partial class Diagnosis
             items.Add(new(Kind.Info, "Causa", share > 0.95
                 ? $"Todos fueron «{Low(top.Key)}»: {what}."
                 : $"El {Pct(share)} fueron «{Low(top.Key)}»: {what}." + (byCause.Count > 1 ? $" El resto, {string.Join(", ", byCause.Skip(1).Take(2).Select(g => $"{Low(g.Key)} ({g.Count()})"))}." : "")));
+
+            // Windows' own upkeep during the game
+            var upkeep = d.Events.Count(e => e.Cause == "Mantenimiento de Windows");
+            if (upkeep >= 3)
+                tryList.Add("Windows trabajó por su cuenta mientras jugabas (actualizaciones o el antivirus): pon tus horas de juego en las «horas activas» de Windows Update para que no instale entonces.");
 
             // who else was busy at those moments
             var busy = d.Events.Select(e => BusyRx().Match(e.Detail)).Where(m => m.Success).GroupBy(m => m.Groups[1].Value)
@@ -159,8 +266,13 @@ public static partial class Diagnosis
             var jitter = Math.Sqrt(pings.Average(p => (p - mean) * (p - mean)));
             var spikes = d.Events.Count(e => e.Cause == "Pico de ping");
             var kind = mean > 80 || spikes >= 5 ? Kind.Warn : Kind.Good;
-            items.Add(new(kind, "Red", $"Ping medio {Palette.Num(mean, 0)} ms, variación {Palette.Num(jitter, 1)} ms" + (spikes > 0 ? $", {spikes} {Fmt.Plural(spikes, "pico", "picos")}." : ", sin picos.")));
-            if (spikes >= 5) tryList.Add("Los picos de ping vienen de la red: comprueba si algo descarga en segundo plano o si va por Wi-Fi.");
+            var via = s.NetLink switch { "wifi" => " por Wi-Fi", "cable" => " por cable", _ => "" };
+            var bloat = d.Events.Count(e => e.Cause == "Pico de ping" && e.Detail.Contains("a la vez"));
+            items.Add(new(kind, "Red", $"Ping medio{via} {Palette.Num(mean, 0)} ms, variación {Palette.Num(jitter, 1)} ms" + (spikes > 0 ? $", {spikes} {Fmt.Plural(spikes, "pico", "picos")}" : ", sin picos") +
+                (bloat > 0 ? $"; en {bloat} el PC estaba descargando o subiendo algo a la vez." : ".")));
+            if (bloat >= 2) tryList.Add("Hubo picos de ping mientras algo descargaba (Steam, Windows Update, la nube): pausa las descargas al jugar o limita su velocidad.");
+            else if (spikes >= 5 && s.NetLink == "wifi") tryList.Add("Los picos de ping vienen de la red y vas por Wi-Fi: con cable suelen desaparecer.");
+            else if (spikes >= 5) tryList.Add("Los picos de ping vienen de la red: comprueba si algo descarga en segundo plano o si va por Wi-Fi.");
         }
 
         // ---- over time: did it get worse towards the end?

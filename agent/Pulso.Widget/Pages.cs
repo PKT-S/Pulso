@@ -14,6 +14,8 @@ public interface INav
     void PickCompare(SessionRow a);
     void Compare(SessionRow a, SessionRow b);
     void Back();
+    /// <summary>A message at the bottom of the window, with an optional action.</summary>
+    void Toast(string text, System.Windows.Media.Color tone, string? action = null, Action? act = null);
 }
 
 /// <summary>
@@ -32,6 +34,7 @@ public abstract class Page : Grid
     protected readonly TextBlock H1 = new() { FontSize = 26, FontFamily = Palette.Sans, FontWeight = FontWeights.Bold, Foreground = Palette.Brush(Palette.Text), VerticalAlignment = VerticalAlignment.Center };
     protected readonly SwapText Subline = new(0, 6, 0.28) { FontSize = 14, Foreground = Palette.Brush(Palette.Soft), FontFamily = Palette.Sans, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(14, 0, 0, 0) };
     private readonly List<Card> _cards = [];
+    private readonly DockPanel _head;
     private double _width;
     private bool _entered;
 
@@ -42,7 +45,7 @@ public abstract class Page : Grid
         RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
         // One row, exactly as the live view's: the tabs stay in the same place on every page.
-        var head = new DockPanel { LastChildFill = true, Height = 32, Margin = new Thickness(0, 0, 0, 16) };
+        var head = _head = new DockPanel { LastChildFill = true, Height = 32, Margin = new Thickness(0, 0, 0, 16) };
         var mark = new MarkView { Width = 30, Height = 30, Margin = new Thickness(0, 0, 14, 0), VerticalAlignment = VerticalAlignment.Center };
         HeadLeft.Children.Add(H1);
         HeadRight.Children.Add(TabsSlot);
@@ -62,6 +65,30 @@ public abstract class Page : Grid
             _width = e.NewSize.Width;
             Layout(_width - 8);
         };
+    }
+
+    /// <summary>
+    /// The whole page as a picture (header and every card, not only what is scrolled into view), at twice its size so it
+    /// stays sharp, on the app's own background. Nothing leaves the PC: it is only saved where the caller says.
+    /// </summary>
+    public System.Windows.Media.Imaging.BitmapSource Picture()
+    {
+        const double k = 2, pad = 24;
+        double w = Math.Max(_head.ActualWidth, Body.ActualWidth), hh = _head.ActualHeight + 16, bh = Body.ActualHeight;
+        var dv = new System.Windows.Media.DrawingVisual();
+        using (var dc = dv.RenderOpen())
+        {
+            dc.DrawRectangle(Palette.Brush(Palette.Ground), null, new Rect(0, 0, w + 2 * pad, hh + bh + 2 * pad));
+            dc.DrawRectangle(new System.Windows.Media.VisualBrush(_head) { Stretch = System.Windows.Media.Stretch.None, AlignmentX = System.Windows.Media.AlignmentX.Left },
+                null, new Rect(pad, pad, _head.ActualWidth, _head.ActualHeight));
+            dc.DrawRectangle(new System.Windows.Media.VisualBrush(Body) { Stretch = System.Windows.Media.Stretch.None, AlignmentX = System.Windows.Media.AlignmentX.Left, AlignmentY = System.Windows.Media.AlignmentY.Top },
+                null, new Rect(pad, pad + hh, Body.ActualWidth, bh));
+        }
+        var bmp = new System.Windows.Media.Imaging.RenderTargetBitmap((int)Math.Ceiling((w + 2 * pad) * k), (int)Math.Ceiling((hh + bh + 2 * pad) * k), 96 * k, 96 * k,
+            System.Windows.Media.PixelFormats.Pbgra32);
+        bmp.Render(dv);
+        bmp.Freeze();
+        return bmp;
     }
 
     /// <summary>Keys while the page is shown (Esc is handled by the window: back).</summary>

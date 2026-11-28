@@ -56,6 +56,7 @@ public sealed partial class LiveService : BackgroundService
         _hw = hw; _hub = hub; _net = net; _rec = rec; _pm = pm; _log = log;
         _hub.TrackedFrame += _rec.Frame;
         _hub.Stutter += OnStutter;
+        _hub.ModeChanged += OnModeChanged;
     }
 
     public LiveSnapshot Current => Volatile.Read(ref _current);
@@ -121,7 +122,7 @@ public sealed partial class LiveService : BackgroundService
             var m = _mem.Current;
             if (paused) r = null; // nothing measured: no stale values in the recording
             _rec.Sample(s?.Fps, s?.Frametime, s?.Low1, r?.Gpu.Temp, r?.Cpu.Temp, r?.Gpu.Load, r?.Gpu.Power, _net.CurrentPing, _net.Server?.ToString(),
-                m.Game?.Gb, m.Game?.HardFaults, m.Used, r?.Cpu.CcdLoad, r?.Cpu.OtherParked, r?.Cpu.GameCcd, _exp.Condition);
+                m.Game?.Gb, m.Game?.HardFaults, m.Used, r?.Cpu.CcdLoad, r?.Cpu.OtherParked, r?.Cpu.GameCcd, _exp.Condition, s?.PcLatency);
         }
     }
 
@@ -190,7 +191,13 @@ public sealed partial class LiveService : BackgroundService
             {
                 _gamePid = fg;
                 _lastFrames = now;
-                _rec.Start(_gameExe, _gameName, _reading?.Gpu.Driver);
+                _rec.Start(_gameExe, _gameName, GpuDriver.Current() ?? _reading?.Gpu.Driver);
+                try
+                {
+                    var path = Win32.ImagePath(fg);
+                    _rec.Describe(_mem.RamSpeed, Games.SystemInfo.GameVersion(path), Games.SystemInfo.WindowsBuild(), Games.GameSettings.Read(path), _net.Link);
+                }
+                catch (Exception e) { _log.LogDebug(e, "session info failed"); }
                 _dpc.ResetTotals();
                 _procs.Reset();
                 AgentActivity.Reset();
@@ -242,9 +249,11 @@ public sealed partial class LiveService : BackgroundService
             {
                 Name = _gameName, Exe = _gameExe, Pid = tracked, Recording = _rec.Active, Background = !_hub.Focused,
                 SessionId = _rec.SessionId, SessionStart = _rec.Active ? _rec.StartMs : now,
+                Composed = _hub.Presentation is { Mode: 2 } pr ? (int)((Environment.TickCount64 - pr.Since) / 1000) : 0,
+                Over = _hub.Presentation.Mode == 2 ? _over : null,
             },
             Fps = Round(s?.Fps, 1), Low1 = Round(s?.Low1, 1), Low01 = Round(s?.Low01, 1), Frametime = Round(s?.Frametime, 3),
-            GpuBusy = Round(s?.GpuBusy, 3), Latency = Round(s?.Latency, 2), Pacing = Round(s?.Pacing, 4),
+            GpuBusy = Round(s?.GpuBusy, 3), Latency = Round(s?.Latency, 2), PcLatency = Round(s?.PcLatency, 1), Pacing = Round(s?.Pacing, 4),
             Gpu = r?.Gpu ?? new GpuInfo(), Cpu = cpu, Ram = _mem.Current, Disk = _disk.Current, Net = net,
             Agent = new AgentInfo { Ram = _self.Ram, Cpu = _self.Cpu, Elevated = HardwareMonitor.IsElevated, PawnIo = HardwareMonitor.PawnIoInstalled, PresentMon = _pm.Status,
                                     Drivers = _dpc.Status, PreciseTimes = _hub.Last.Precise },

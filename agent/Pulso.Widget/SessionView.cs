@@ -22,7 +22,9 @@ public sealed class SessionView : Page
     private readonly DispatcherTimer _play = new() { Interval = TimeSpan.FromMilliseconds(33) };
     private readonly ScrubBar _scrub = new();
     private readonly TimeChart _fps = new(150), _temp = new(130), _mem = new(120), _ping = new(110);
-    private readonly Card _replay, _diag, _events, _box, _drv, _prog;
+    private readonly Card _replay, _diag, _events, _box, _drv, _prog, _matchCard, _clipCard;
+    private List<MatchRow> _matches = [];
+    private List<ClipRow> _clips = [];
     private readonly BlackBoxChart _boxChart = new();
     private readonly Seg<int> _boxWin = new([(500, "1 s"), (2000, "4 s")], 500);
     private readonly StackPanel _boxBody = new();
@@ -37,6 +39,10 @@ public sealed class SessionView : Page
     private readonly StackPanel _eventList = new();
     private readonly List<(StutterEvent E, Border Row, Rectangle Bar)> _eventRows = [];
     private bool _allEvents;
+    /// <summary>Stutters listed before «Ver los N»: as many as keep the right column no taller than the left one (4–12).</summary>
+    private int _shownEvents = 12;
+    private StackPanel? _mainCol, _sideCol;
+    private int _balancePasses;
     private double _w = 1200;
 
     public SessionView(INav nav, SessionRow s) : base(nav)
@@ -55,6 +61,7 @@ public sealed class SessionView : Page
         HeadLeft.Children.Add(new TextBlock { Text = $"{Fmt.LongDate(s.Start)} · {Fmt.Clock(s.Start)}–{Fmt.Clock(s.End)}", FontSize = 13, Foreground = Palette.Brush(Palette.Muted), Margin = new Thickness(14, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center });
         Subline.Set("Cargando la sesión…");
         HeadRight.Children.Insert(0, new Btn("Comparar", () => nav.PickCompare(_s), icon: Icons.Stroke(Icons.Compare, Palette.Text, 13)));
+        HeadRight.Children.Insert(0, new Btn("Imagen", SaveImage, icon: Icons.Stroke(Icons.Image, Palette.Text, 13)) { Margin = new Thickness(0, 0, 8, 0) });
 
         _kpis =
         [
@@ -69,6 +76,8 @@ public sealed class SessionView : Page
         _playBtn = new Btn("", Toggle, primary: true, icon: Icons.Fill(Icons.Play, Palette.Text, 13), height: 40) { Margin = new Thickness(0, 0, 14, 0) };
         _diag = NewCard(Palette.Pos, "Diagnóstico");
         _events = NewCard(WhyTone, "Tirones");
+        _matchCard = NewCard(Palette.Frames, "Partidas");
+        _clipCard = NewCard(Mark.Color, "Tus clips");
         _box = NewCard(Palette.Neg, "Caja negra del tirón");
         _box.MetaElement(_boxWin);
         _boxWin.Changed += v => _boxChart.Window(v);
@@ -79,6 +88,34 @@ public sealed class SessionView : Page
         foreach (var c in new[] { _fps, _temp, _mem, _ping }) c.Seek += t => { Stop(); if (_d is not null) SetPos(_d.IndexAt(t)); };
         Unloaded += (_, _) => _play.Stop();
         Load();
+    }
+
+    /// <summary>The session as a PNG in Pictures\Pulso (only on this PC; nothing is uploaded).</summary>
+    private void SaveImage()
+    {
+        try
+        {
+            var dir = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyPictures), "Pulso");
+            System.IO.Directory.CreateDirectory(dir);
+            var name = new string($"{History.Game(_s.Game).Name} {_s.Start:yyyy-MM-dd HH.mm}".Select(ch => System.IO.Path.GetInvalidFileNameChars().Contains(ch) ? '_' : ch).ToArray());
+            var file = System.IO.Path.Combine(dir, name + ".png");
+            var enc = new System.Windows.Media.Imaging.PngBitmapEncoder();
+            enc.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(Picture()));
+            using (var fs = new System.IO.FileStream(file, System.IO.FileMode.Create, System.IO.FileAccess.Write)) enc.Save(fs);
+            Nav.Toast("Imagen guardada en Imágenes\\Pulso", Palette.Pos, "Abrir carpeta", () =>
+            {
+                try
+                {
+                    var explorer = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe");
+                    System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(explorer, $"/select,\"{file}\"") { UseShellExecute = false } /* the name has no quotes: they are not allowed in file names */)?.Dispose();
+                }
+                catch { /* no Explorer */ }
+            });
+        }
+        catch (Exception)
+        {
+            Nav.Toast("No se ha podido guardar la imagen", Palette.Neg);
+        }
     }
 
     private Kpi K(string label, double? v, Func<double, string> f, Color tone) { var k = new Kpi(label, tone, f); k.Set(v); return k; }
@@ -93,6 +130,10 @@ public sealed class SessionView : Page
         Subline.Set(worst is null ? "Sin tirones en toda la sesión."
             : $"{_s.Stutters} {Fmt.Plural(_s.Stutters, "tirón", "tirones")}; el peor ({Palette.Num(worst.Ms, 0)} ms) a los {Fmt.Mmss(worst.T)}: {char.ToLower(worst.Cause[0]) + worst.Cause[1..]}.");
         _causes = await History.Causes(_s.Id);
+        _matches = await History.Matches(_s.Id);
+        BuildMatches();
+        _clips = await History.Clips(_s.Id);
+        BuildClips();
         BuildReplay();
         BuildDiagnosis();
         BuildEvents();
@@ -122,11 +163,34 @@ public sealed class SessionView : Page
             pair.Margin = new Thickness(-12, 24, -12, -24);
             main.Children.Add(pair);
         }
+        // the matches under them, across the column (one row each, like a table)
+        if (_matches.Count >= 2) { Page.Detach(_matchCard); _matchCard.Margin = new Thickness(0, 24, 0, 0); main.Children.Add(_matchCard); }
+        if (_clips.Count > 0) { Page.Detach(_clipCard); _clipCard.Margin = new Thickness(0, 24, 0, 0); main.Children.Add(_clipCard); }
         var grid = _w >= 1140 ? Columns(12, 24, [(main, 8), (side, 4)]) : Columns(12, 24, [(main, 12), (side, 12)]);
         grid.Margin = new Thickness(-12, 12, -12, 0);
         main.VerticalAlignment = VerticalAlignment.Top;
+        side.VerticalAlignment = VerticalAlignment.Top;
         Body.Children.Add(grid);
-        EnterOnce([.. _kpis, _replay, _diag, _events, _box, _drv, _prog]);
+        EnterOnce([.. _kpis, _replay, _diag, _matchCard, _clipCard, _events, _box, _drv, _prog]);
+        _mainCol = main; _sideCol = side; _balancePasses = 0;
+        Dispatcher.BeginInvoke(Balance, DispatcherPriority.Loaded);
+    }
+
+    /// <summary>Side by side, the stutter list is cut (or let grow) so both columns end at about the same height.</summary>
+    private void Balance()
+    {
+        if (_d is null || _allEvents || _w < 1140 || _mainCol is not { ActualHeight: > 0 } main || _sideCol is not { } side || _eventRows.Count == 0) return;
+        if (++_balancePasses > 3) return;
+        var rowH = _eventRows.Average(r => r.Row.ActualHeight);
+        if (rowH <= 0) return;
+        var gap = side.ActualHeight - main.ActualHeight; // > 0: the right column is the taller one
+        var want = gap > 0 ? _shownEvents - (int)Math.Ceiling(gap / rowH) : _shownEvents + (int)Math.Floor(-gap / rowH);
+        want = Math.Clamp(want, 4, 12);
+        if (want == _shownEvents) return;
+        _shownEvents = want;
+        FillEvents();
+        SetPos(_pos);
+        Dispatcher.BeginInvoke(Balance, DispatcherPriority.Loaded);
     }
 
     // ------------------------------------------------------------------ replay
@@ -258,7 +322,7 @@ public sealed class SessionView : Page
     // ------------------------------------------------------------------ diagnosis
     private void BuildDiagnosis()
     {
-        var r = Diagnosis.Of(_s, _d!, History.GameAverages(_s.Game, _s.Id), _marks, _causes?.Composed);
+        var r = Diagnosis.Of(_s, _d!, History.GameAverages(_s.Game, _s.Id), _marks, _causes?.Composed, _causes?.Covers, _matches, _clips);
         var st = new StackPanel();
         var first = true;
         foreach (var it in r.Items)
@@ -310,6 +374,93 @@ public sealed class SessionView : Page
         _diag.Body.Children.Add(st);
     }
 
+    // ------------------------------------------------------------------ matches
+    /// <summary>Each match on a line (when, how long, FPS, 1% low, stutters a minute); the worst one marked. Click to jump to it.</summary>
+    private void BuildMatches()
+    {
+        _matchCard.Body.Children.Clear();
+        if (_matches.Count < 2) return;
+        var worst = _matches.Where(m => m.Low1 is not null).MinBy(m => m.Low1);
+        _matchCard.Meta = $"{_matches.Count} en la sesión";
+        var st = new StackPanel();
+        st.Children.Add(Compare4("", "FPS", "1% low", "Tirones/min", true, Palette.Muted));
+        foreach (var m in _matches)
+        {
+            var bad = m == worst && _matches.Count(x => x.Low1 is not null) >= 2;
+            var row = Compare4($"{m.N} · {Fmt.Mmss(m.From)} · {Ui.Duration(m.Minutes)}", Palette.Num(m.Fps, 0), Palette.Num(m.Low1, 0), Palette.Num(m.PerMinute, 1), false, Palette.Soft);
+            if (bad) foreach (var t in row.Children.OfType<TextBlock>().Where(t => Grid.GetColumn(t) == 2)) t.Foreground = Palette.Brush(Palette.Neg);
+            row.Background = Brushes.Transparent; // the whole line takes the click
+            var at = m.From;
+            Press.Click(row, () => { Stop(); if (_d is not null) SetPos(_d.IndexAt(at)); });
+            row.Cursor = Cursors.Hand;
+            st.Children.Add(row);
+        }
+        st.Children.Add(new TextBlock
+        {
+            Text = "Cortadas en cada pantalla de carga. En rojo, la de peor 1% low; pulsa una para ir a ella en la repetición.",
+            FontSize = 12, LineHeight = 17, Foreground = Palette.Brush(Palette.Muted), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 10, 0, 0),
+        });
+        _matchCard.Body.Children.Add(st);
+    }
+
+    // ------------------------------------------------------------------ clips
+    /// <summary>Each clip saved during the game: when, how long, the stutters it caught. Click to jump to it in the replay;
+    /// «Mostrar» opens its folder with the file selected.</summary>
+    private void BuildClips()
+    {
+        _clipCard.Body.Children.Clear();
+        if (_clips.Count == 0 || _d is null) return;
+        _clipCard.Meta = $"{_clips.Count} {Fmt.Plural(_clips.Count, "guardado", "guardados")} en la sesión";
+        var st = new StackPanel();
+        st.Children.Add(Compare4("", "Duración", "Tirones", "El peor", true, Palette.Muted));
+        foreach (var c in _clips)
+        {
+            var inside = _d.Events.Where(e => e.T >= c.Start && e.T <= c.End && e.Ms < 500).ToList();
+            var worst = inside.MaxBy(e => e.Ms);
+            var row = Compare4($"{Fmt.Mmss(c.Start)}–{Fmt.Mmss(c.End)}", c.Seconds is { } sec ? $"{Palette.Num(sec, 0)} s" : "—", inside.Count.ToString(),
+                worst is null ? "—" : $"{Palette.Num(worst.Ms, 0)} ms", false, worst is { Ms: >= 50 } ? Palette.Neg : Palette.Soft);
+            row.Background = Brushes.Transparent;
+            row.Cursor = Cursors.Hand;
+            var at = c.Start;
+            Press.Click(row, () => { Stop(); if (_d is not null) SetPos(_d.IndexAt(at)); });
+            var line = new DockPanel();
+            if (c.Path.Length > 0)
+            {
+                var path = c.Path;
+                var show = new Btn("Mostrar", () => ShowClip(path), height: 26) { Margin = new Thickness(12, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
+                DockPanel.SetDock(show, Dock.Right); line.Children.Add(show);
+            }
+            line.Children.Add(row);
+            st.Children.Add(line);
+        }
+        st.Children.Add(new TextBlock
+        {
+            Text = "Los clips de tu carpeta de Vídeos guardados durante la partida. Pulsa uno para ir a ese momento de la repetición.",
+            FontSize = 12, LineHeight = 17, Foreground = Palette.Brush(Palette.Muted), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 10, 0, 0),
+        });
+        _clipCard.Body.Children.Add(st);
+    }
+
+    /// <summary>The clip's folder with it selected, only for an .mp4 inside your Videos folder (the path comes from the agent).</summary>
+    private void ShowClip(string path)
+    {
+        try
+        {
+            var videos = System.IO.Path.GetFullPath(Environment.GetFolderPath(Environment.SpecialFolder.MyVideos)).TrimEnd('\\') + "\\";
+            var full = System.IO.Path.GetFullPath(path);
+            var fi = new System.IO.FileInfo(full);
+            if (!full.StartsWith(videos, StringComparison.OrdinalIgnoreCase) || !fi.Extension.Equals(".mp4", StringComparison.OrdinalIgnoreCase)
+                || !fi.Exists || fi.Attributes.HasFlag(System.IO.FileAttributes.ReparsePoint) || full.Contains('"'))
+            {
+                Nav.Toast("Ese clip ya no está en tu carpeta de Vídeos", Palette.Muted);
+                return;
+            }
+            var explorer = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe");
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(explorer, $"/select,\"{full}\"") { UseShellExecute = false })?.Dispose();
+        }
+        catch { Nav.Toast("No se ha podido abrir la carpeta del clip", Palette.Neg); }
+    }
+
     // ------------------------------------------------------------------ stutters and the usual
     private void BuildEvents()
     {
@@ -349,7 +500,7 @@ public sealed class SessionView : Page
     {
         var d = _d!;
         _eventList.Children.Clear(); _eventRows.Clear();
-        var list = _allEvents ? d.Events : d.Events.Take(12).ToList();
+        var list = _allEvents ? d.Events : d.Events.Take(_shownEvents).ToList();
         foreach (var e in list)
         {
             var row = new Border { CornerRadius = new CornerRadius(8), Margin = new Thickness(-6, 0, -6, 0), Padding = new Thickness(6, 9, 6, 9) };
@@ -374,7 +525,7 @@ public sealed class SessionView : Page
             _eventRows.Add((e, row, bar));
             _eventList.Children.Add(wrap);
         }
-        if (d.Events.Count > 12)
+        if (d.Events.Count > _shownEvents)
             _eventList.Children.Add(new Btn(_allEvents ? "Ver menos" : $"Ver los {d.Events.Count} tirones", () => { _allEvents = !_allEvents; FillEvents(); SetPos(_pos); }) { Margin = new Thickness(0, 10, 0, 0) });
     }
 

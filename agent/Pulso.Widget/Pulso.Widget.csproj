@@ -33,15 +33,14 @@
     <RuntimeHostConfigurationOption Include="System.GC.ConserveMemory" Value="7" />
   </ItemGroup>
 
-  <!-- The dashboard's fonts (Public Sans, JetBrains Mono; SIL OFL 1.1), converted from web/node_modules/@fontsource
-       (latin subset), shipped next to the exe and loaded from there, so the widget looks like the dashboard without
-       installing anything. Kept out of the DLL: Smart App Control blocks the DLL when they are embedded. -->
+  <!-- Pulso's fonts (Public Sans, JetBrains Mono; SIL OFL 1.1), from @fontsource (latin subset), shipped next to the
+       exe and loaded from there, without installing anything. Kept out of the DLL: Smart App Control blocks the DLL when they are embedded. -->
   <ItemGroup>
     <None Include="Fonts\*.ttf" CopyToOutputDirectory="PreserveNewest" />
     <None Include="Fonts\OFL-*.txt" CopyToOutputDirectory="PreserveNewest" Link="licenses\%(Filename)%(Extension)" />
   </ItemGroup>
 
-  <!-- The app's icon (the dashboard's, web/public/icon.svg), for the Start menu shortcut and the taskbar. Next to the
+  <!-- The app's icon (drawn in Pulso.svg), for the Start menu shortcut and the taskbar. Next to the
        exe, not inside it, for the same reason as the fonts. -->
   <ItemGroup>
     <None Include="Pulso.ico" CopyToOutputDirectory="PreserveNewest" />
@@ -50,6 +49,11 @@
   <!-- Pulso stays off the 3D V-Cache cores the games run on (shared with the widget). -->
   <ItemGroup>
     <Compile Include="..\Shared\OffVcache.cs" Link="Shared\OffVcache.cs" />
+  </ItemGroup>
+
+  <!-- The tests (Pulso.Tests) reach the parsers and helpers that are not public. -->
+  <ItemGroup>
+    <InternalsVisibleTo Include="Pulso.Tests" />
   </ItemGroup>
 
 </Project>

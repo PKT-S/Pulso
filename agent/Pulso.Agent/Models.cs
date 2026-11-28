@@ -15,6 +15,8 @@ public sealed record LiveSnapshot
     public double? Frametime { get; set; }
     public double? GpuBusy { get; set; }
     public double? Latency { get; set; }
+    /// <summary>PC latency reported by NVIDIA Reflex games (ms); null when the game does not report it.</summary>
+    public double? PcLatency { get; set; }
     public double? Pacing { get; set; }
     public GpuInfo Gpu { get; set; } = new();
     public CpuInfo Cpu { get; set; } = new();
@@ -37,6 +39,10 @@ public sealed class LiveGame
     public bool Recording { get; set; }
     /// <summary>Not the foreground window (alt-tab): its frames are not counted and its slow frames are not stutters.</summary>
     public bool Background { get; set; }
+    /// <summary>Seconds Windows has been composing the game without a break (0 while it has the screen to itself).</summary>
+    public int Composed { get; set; }
+    /// <summary>The program whose window appeared over the game when that started (exe name), if one did.</summary>
+    public string? Over { get; set; }
 }
 
 public sealed class GpuInfo
@@ -189,6 +195,8 @@ public sealed class NetInfo
     public double? Loss { get; set; }
     public double? GatewayPing { get; set; }
     public double? InternetPing { get; set; }
+    /// <summary>"cable", "wifi" or null.</summary>
+    public string? Link { get; set; }
     public double? Down { get; set; }
     public double? Up { get; set; }
     public double?[] History { get; set; } = [];
@@ -244,6 +252,14 @@ public sealed class SessionSummary
     public string? Driver { get; set; }
     public double? GameRamMax { get; set; }
     public double? RamMax { get; set; }
+    public int? RamSpeed { get; set; }
+    public string? GameVersion { get; set; }
+    public string? OsBuild { get; set; }
+    public double? PcLatency { get; set; }
+    /// <summary>Average GPU and CPU temperature while the GPU was at 90 % or more (null: never).</summary>
+    public double? GpuHot { get; set; }
+    public double? CpuHot { get; set; }
+    public string? NetLink { get; set; }
 }
 
 public sealed class SessionSeriesDto

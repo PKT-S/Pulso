@@ -44,6 +44,17 @@ public sealed class FrameHub
 
     /// <summary>Raised (on the PresentMon thread) for every frame of the tracked process.</summary>
     public event Action<double, byte>? TrackedFrame;
+    /// <summary>Raised (on the PresentMon thread) when the game's presentation settles on another mode for 30 frames
+    /// (1 the game alone on the screen, 2 composed by Windows), with the start of the first of them; also for the first mode seen.</summary>
+    public event Action<byte, long>? ModeChanged;
+    private byte _runMode, _stableMode;
+    private long _stableSince;
+
+    /// <summary>How Windows shows the game now (0 not known yet, 1 alone on the screen, 2 composed) and since when (TickCount64).</summary>
+    public (byte Mode, long Since) Presentation { get { lock (_lock) return (_stableMode, _stableSince); } }
+    private int _runN;
+    private long _runQpc;
+
     /// <summary>Raised when a tracked frame is a stutter (at most one a second), with the frame and the median frame time.</summary>
     public event Action<BoxFrame, double>? Stutter;
 
@@ -53,7 +64,7 @@ public sealed class FrameHub
         public long EndQpc => Qpc + (long)(Ms / 1000.0 * Stopwatch.Frequency);
     }
 
-    private readonly record struct WinFrame(double X, double Ms, double? Gpu, double? Lat);
+    private readonly record struct WinFrame(double X, double Ms, double? Gpu, double? Lat, double? Pcl);
 
     private sealed class RateCounter
     {
@@ -83,7 +94,7 @@ public sealed class FrameHub
             box = new BoxFrame(qpc, (float)f.Ms, F(f.CpuBusy), F(f.CpuWait), F(f.GpuBusy), F(f.GpuWait), f.Mode);
             _ring[_ringN++ % RingSize] = box;
             _lastQpc = qpc;
-            _window.Enqueue(new WinFrame(_clock, f.Ms, f.GpuBusy, f.Latency));
+            _window.Enqueue(new WinFrame(_clock, f.Ms, f.GpuBusy, f.Latency, f.PcLatency));
             while (_window.Count > 0 && _window.Peek().X < _clock - WindowS) _window.Dequeue();
             _feed.Add((++_seq, _clock, f.Ms));
             if (_feed.Count > 12000) _feed.RemoveRange(0, _feed.Count - 10000);
@@ -98,6 +109,15 @@ public sealed class FrameHub
         if (tick - _unfocusedAt <= RefocusGraceMs) return; // in the background, or just back from it
 
         TrackedFrame?.Invoke(f.Ms, f.Mode);
+        if (f.Mode != 0)
+        {
+            if (f.Mode != _runMode) { _runMode = f.Mode; _runN = 0; _runQpc = box.Qpc; }
+            if (++_runN == 30 && _runMode != _stableMode)
+            {
+                lock (_lock) { _stableMode = _runMode; _stableSince = Environment.TickCount64; }
+                ModeChanged?.Invoke(_runMode, _runQpc);
+            }
+        }
         if (_median > 0 && f.Ms >= StutterMinMs && f.Ms >= StutterFactor * _median && box.Qpc - _lastStutterQpc > Stopwatch.Frequency)
         {
             _lastStutterQpc = box.Qpc;
@@ -144,6 +164,8 @@ public sealed class FrameHub
             _window.Clear();
             _feed.Clear();
             _median = 0;
+            _runMode = _stableMode = 0;
+            _runN = 0;
         }
     }
 
@@ -170,7 +192,9 @@ public sealed class FrameHub
         return list;
     }
 
-    public sealed record Stats(double? Fps, double? Low1, double? Low01, double? Frametime, double? GpuBusy, double? Latency, double? Pacing, int Frames);
+    /// <summary>PcLatency: the PC latency NVIDIA Reflex games report (input to frame on screen, ms); null in other games.</summary>
+    public sealed record Stats(double? Fps, double? Low1, double? Low01, double? Frametime, double? GpuBusy, double? Latency, double? Pacing, int Frames,
+                               double? PcLatency = null);
 
     /// <summary>Live statistics over the window; also refreshes the median used for stutter detection.</summary>
     public Stats Compute()
@@ -193,13 +217,14 @@ public sealed class FrameHub
             return 1000 / (t / n);
         }
 
-        int last1 = 0; double sum1 = 0, gpu = 0, gpuFt = 0, lat = 0; int latN = 0;
+        int last1 = 0; double sum1 = 0, gpu = 0, gpuFt = 0, lat = 0, pcl = 0; int latN = 0, pclN = 0;
         foreach (var f in w)
         {
             if (f.X < clock - 1) continue;
             last1++; sum1 += f.Ms;
             if (f.Gpu is { } g) { gpu += g; gpuFt += f.Ms; }
             if (f.Lat is { } l && l > 0) { lat += l; latN++; }
+            if (f.Pcl is { } pl) { pcl += pl; pclN++; }
         }
         var steady = 0;
         foreach (var v in sorted) if (Math.Abs(v - _median) <= _median * 0.25) steady++;
@@ -211,7 +236,8 @@ public sealed class FrameHub
             gpuFt > 0 ? Math.Min(1, gpu / gpuFt) : null,
             latN > 0 ? lat / latN : null,
             (double)steady / sorted.Length,
-            w.Length);
+            w.Length,
+            pclN > 0 ? pcl / pclN : null);
     }
 
     /// <summary>Frames after <paramref name="sinceSeq"/> (for one WebSocket client), capped to the window.</summary>

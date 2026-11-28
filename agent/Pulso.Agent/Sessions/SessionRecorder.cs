@@ -26,7 +26,8 @@ public sealed class SessionRecorder(Db db, ILogger<SessionRecorder> log)
     private double _chunkT0;
     private int _stutters;
     private double? _gpuMax, _cpuMax, _gameRamMax, _ramMax;
-    private double _pingSum;
+    private double _pingSum, _pclSum;
+    private int _pclN;
     private int _pingN;
     private string? _server, _driver;
 
@@ -48,10 +49,21 @@ public sealed class SessionRecorder(Db db, ILogger<SessionRecorder> log)
                 ("$e", exe), ("$g", name), ("$s", _startMs), ("$d", driver));
             Array.Clear(_hist);
             _overflow.Clear();
-            _frames = 0; _ftSum = 0; _stutters = 0; _boxes = 0; _chunk.Clear(); _chunkT0 = 0;
-            _gpuMax = _cpuMax = _gameRamMax = _ramMax = null; _pingSum = 0; _pingN = 0; _server = null; _driver = driver;
+            _frames = 0; _ftSum = 0; _stutters = 0; _boxes = 0; _covers = 0; _chunk.Clear(); _chunkT0 = 0;
+            _gpuMax = _cpuMax = _gameRamMax = _ramMax = null; _pingSum = 0; _pingN = 0; _pclSum = 0; _pclN = 0; _server = null; _driver = driver;
         }
         log.LogInformation("Session started: {Name} ({Exe})", name, exe);
+    }
+
+    /// <summary>The RAM's speed (MT/s), the game's version and Windows' build at this session, for the before/after markers.</summary>
+    public void Describe(int? ramSpeed, string? gameVersion, string? osBuild, string? gameSettings = null, string? netLink = null)
+    {
+        lock (_lock)
+        {
+            if (_id == 0) return;
+            db.Exec("UPDATE sessions SET ram_speed=$r, game_version=$g, os_build=$o, game_settings=$gs, net_link=$nl WHERE id=$id",
+                ("$r", ramSpeed), ("$g", gameVersion), ("$o", osBuild), ("$gs", gameSettings), ("$nl", netLink), ("$id", _id));
+        }
     }
 
     public void Frame(double ms, byte mode)
@@ -70,7 +82,7 @@ public sealed class SessionRecorder(Db db, ILogger<SessionRecorder> log)
 
     public void Sample(double? fps, double? ft, double? low1, double? gpuTemp, double? cpuTemp, double? gpuLoad, double? gpuPower, double? ping, string? server,
                        double? gameRam = null, double? gameHf = null, double? ramUsed = null,
-                       double[]? ccdLoad = null, double? otherParked = null, int? gameCcd = null, int? cond = null)
+                       double[]? ccdLoad = null, double? otherParked = null, int? gameCcd = null, int? cond = null, double? pcLat = null)
     {
         lock (_lock)
         {
@@ -81,16 +93,17 @@ public sealed class SessionRecorder(Db db, ILogger<SessionRecorder> log)
             if (gameRam is { } gr) _gameRamMax = Math.Max(_gameRamMax ?? gr, gr);
             if (ramUsed is { } ru) _ramMax = Math.Max(_ramMax ?? ru, ru);
             if (server is not null && ping is { } p) { _pingSum += p; _pingN++; _server = server; }
+            if (pcLat is { } pl) { _pclSum += pl; _pclN++; }
             db.Exec("""
                 INSERT OR REPLACE INTO samples(session_id, t, fps, ft, low1, gpu_temp, cpu_temp, gpu_load, gpu_power, ping, game_ram, game_hf, ram_used,
-                                               ccd0_load, ccd1_load, other_parked, game_ccd, cond)
-                VALUES ($id, $t, $fps, $ft, $low, $gt, $ct, $gl, $gp, $ping, $gr, $hf, $ru, $c0, $c1, $op, $gc, $cond)
+                                               ccd0_load, ccd1_load, other_parked, game_ccd, cond, pc_lat)
+                VALUES ($id, $t, $fps, $ft, $low, $gt, $ct, $gl, $gp, $ping, $gr, $hf, $ru, $c0, $c1, $op, $gc, $cond, $pcl)
                 """,
                 ("$id", _id), ("$t", t), ("$fps", R(fps)), ("$ft", R(ft)), ("$low", R(low1)), ("$gt", R(gpuTemp)), ("$ct", R(cpuTemp)),
                 ("$gl", R(gpuLoad)), ("$gp", R(gpuPower)), ("$ping", server is null ? null : R(ping)),
                 ("$gr", R(gameRam)), ("$hf", R(gameHf)), ("$ru", R(ramUsed)),
                 ("$c0", R(ccdLoad is { Length: 2 } ? ccdLoad[0] : null)), ("$c1", R(ccdLoad is { Length: 2 } ? ccdLoad[1] : null)),
-                ("$op", R(otherParked)), ("$gc", gameCcd), ("$cond", cond));
+                ("$op", R(otherParked)), ("$gc", gameCcd), ("$cond", cond), ("$pcl", R(pcLat)));
             if (_chunk.Count > 0 && t - _chunkT0 >= 10) FlushChunk(t);
         }
     }
@@ -117,6 +130,23 @@ public sealed class SessionRecorder(Db db, ILogger<SessionRecorder> log)
     public const int MaxBoxes = 600;
 
     public bool WantsBox { get { lock (_lock) return _id != 0 && _boxes < MaxBoxes; } }
+
+    private int _covers;
+
+    /// <summary>A change in how Windows showed the game, with the windows over it then (at most 300 a session).</summary>
+    public void Cover(long qpc, Games.Covers.Snapshot c)
+    {
+        lock (_lock)
+        {
+            if (_id == 0 || qpc < _startQpc || _covers >= 300) return;
+            _covers++;
+            db.Exec("INSERT INTO covers(session_id, t, mode, game_class, fills, windows) VALUES ($id, $t, $m, $gc, $f, $w)",
+                ("$id", _id), ("$t", Math.Round((qpc - _startQpc) / (double)Stopwatch.Frequency, 3)), ("$m", c.Mode), ("$gc", c.GameClass),
+                ("$f", c.GameFillsMonitor ? 1 : 0), ("$w", System.Text.Json.JsonSerializer.Serialize(c.Above, Json)));
+        }
+    }
+
+    private static readonly System.Text.Json.JsonSerializerOptions Json = new(System.Text.Json.JsonSerializerDefaults.Web);
 
     public void Stutter(StutterRow r)
     {
@@ -176,12 +206,17 @@ public sealed class SessionRecorder(Db db, ILogger<SessionRecorder> log)
             {
                 db.Exec("""
                     UPDATE sessions SET end_ms=$end, frames=$f, fps=$fps, low1=$l1, low01=$l01, gpu_max=$g, cpu_max=$c,
-                      ping_avg=$p, stutters=$s, server=$srv, game_ram_max=$grm, ram_max=$rm WHERE id=$id
+                      ping_avg=$p, stutters=$s, server=$srv, game_ram_max=$grm, ram_max=$rm, pc_latency=$pcl WHERE id=$id
                     """,
                     ("$end", endMs), ("$f", _frames), ("$fps", Math.Round(1000 / (_ftSum / _frames), 1)),
                     ("$l1", Math.Round(Low(0.01), 1)), ("$l01", Math.Round(Low(0.001), 1)), ("$g", _gpuMax), ("$c", _cpuMax),
                     ("$p", _pingN > 0 ? Math.Round(_pingSum / _pingN, 1) : null), ("$s", _stutters), ("$srv", _server),
-                    ("$grm", R(_gameRamMax)), ("$rm", R(_ramMax)), ("$id", id));
+                    ("$grm", R(_gameRamMax)), ("$rm", R(_ramMax)), ("$pcl", _pclN >= 30 ? Math.Round(_pclSum / _pclN, 1) : null), ("$id", id));
+                db.Exec("""
+                    UPDATE sessions SET gpu_hot = COALESCE((SELECT AVG(sa.gpu_temp) FROM samples sa WHERE sa.session_id = sessions.id AND sa.gpu_load >= 90 AND sa.gpu_temp IS NOT NULL), -1),
+                                        cpu_hot = COALESCE((SELECT AVG(sa.cpu_temp) FROM samples sa WHERE sa.session_id = sessions.id AND sa.gpu_load >= 90 AND sa.cpu_temp IS NOT NULL), -1)
+                    WHERE id = $id
+                    """, ("$id", id));
                 log.LogInformation("Session {Id} saved: {Minutes:0.0} min", id, minutes);
             }
             _id = 0;
@@ -211,7 +246,7 @@ public sealed class SessionRecorder(Db db, ILogger<SessionRecorder> log)
 
     private void Delete(long id) => db.Batch(exec =>
     {
-        foreach (var t in new[] { "samples", "events", "frame_chunks", "drivers", "procs" }) exec($"DELETE FROM {t} WHERE session_id=$id", [("$id", id)]);
+        foreach (var t in new[] { "samples", "events", "frame_chunks", "drivers", "procs", "covers" }) exec($"DELETE FROM {t} WHERE session_id=$id", [("$id", id)]);
         exec("DELETE FROM sessions WHERE id=$id", [("$id", id)]);
     });
 

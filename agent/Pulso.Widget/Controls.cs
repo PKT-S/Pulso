@@ -183,6 +183,8 @@ public static class Icons
     public static readonly Geometry Pause = Geometry.Parse("M3 2 H7 V14 H3 Z M9 2 H13 V14 H9 Z");
     public static readonly Geometry Compare = Geometry.Parse("M2 4 H11 L8 1 M14 12 H5 L8 15");
     public static readonly Geometry Close = Geometry.Parse("M3 3 L13 13 M13 3 L3 13");
+    public static readonly Geometry Export = Geometry.Parse("M8 2 V10 M4.5 6.5 L8 10 L11.5 6.5 M2.5 12 V14 H13.5 V12");
+    public static readonly Geometry Image = Geometry.Parse("M2 3 H14 V13 H2 Z M2 11 L6 7 L9 10 L11 8 L14 11");
 
     /// <summary>An icon drawn as a stroke (lines), as the dashboard's are.</summary>
     public static Path Fill(Geometry g, Color c, double size = 14) => new()

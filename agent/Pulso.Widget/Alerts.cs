@@ -7,7 +7,7 @@ namespace Pulso.Widget;
 
 /// <summary>
 /// In-game warnings: something out of the ordinary that lasts (a hot GPU or CPU, RAM or VRAM nearly full, ping shooting
-/// up or packets lost, a run of stutters). Each must hold for a few seconds, and each kind is said at most once every
+/// up or packets lost, a run of stutters, Windows composing the game). Each must hold for a few seconds, and each kind is said at most once every
 /// two minutes, so a single spike never nags.
 /// </summary>
 public sealed class Alerts
@@ -20,6 +20,11 @@ public sealed class Alerts
     private long _lastEvent = -1;
     private double _lastPingT;
     private const double Cooldown = 120;
+
+    /// <summary>Your limits (menu › Avisos en partida): temperatures in °C (0 = never) and the kinds you switched off.</summary>
+    public int GpuTemp { get; set; } = 85;
+    public int CpuTemp { get; set; } = 88;
+    public HashSet<string> Off { get; set; } = [];
 
     public Alert? Check(Snapshot s)
     {
@@ -40,8 +45,8 @@ public sealed class Alerts
         double? vram = raw.Is() ? raw.O("gpu").N("vram") : null, vramTotal = raw.Is() ? raw.O("gpu").N("vramTotal") : null;
         double? loss = raw.Is() ? raw.O("net").N("loss") : null;
 
-        return Hold("gpu", s.GpuTemp >= 85, 10, now, () => new("gpu", $"GPU a {Palette.Num(s.GpuTemp, 0)} °C: cerca de su límite", Palette.Neg))
-            ?? Hold("cpu", s.CpuTemp >= 88, 10, now, () => new("cpu", $"CPU a {Palette.Num(s.CpuTemp, 0)} °C: cerca de su límite", Palette.Neg))
+        return Hold("gpu", GpuTemp > 0 && s.GpuTemp >= GpuTemp, 10, now, () => new("gpu", $"GPU a {Palette.Num(s.GpuTemp, 0)} °C: cerca de su límite", Palette.Neg))
+            ?? Hold("cpu", CpuTemp > 0 && s.CpuTemp >= CpuTemp, 10, now, () => new("cpu", $"CPU a {Palette.Num(s.CpuTemp, 0)} °C: cerca de su límite", Palette.Neg))
             ?? Hold("ram", s is { RamUsed: { } u, RamTotal: > 0 } && u / s.RamTotal.Value >= 0.92, 10, now,
                 () => new("ram", $"RAM al {Palette.Num(s.RamUsed / s.RamTotal * 100, 0)} %: el juego puede empezar a leer de disco", Palette.Warn))
             ?? Hold("vram", vram is { } v && vramTotal is > 0 && v / vramTotal.Value >= 0.95, 10, now,
@@ -49,16 +54,21 @@ public sealed class Alerts
             ?? Hold("ping", usual is { } us && s.Ping is { } pg && pg >= Math.Max(us * 2, us + 40), 3, now,
                 () => new("ping", $"Ping disparado: {Palette.Num(s.Ping, 0)} ms (lo normal, {Palette.Num(usual, 0)})", Palette.Warn))
             ?? Hold("loss", loss >= 2, 5, now, () => new("loss", $"Se pierden paquetes: {Palette.Num(loss, 0)} %", Palette.Warn))
-            ?? Hold("streak", _stutters.Count >= 6, 0, now, () => new("streak", $"Racha de tirones: {_stutters.Count} en 30 s", Palette.Neg));
+            ?? Hold("streak", _stutters.Count >= 6, 0, now, () => new("streak", $"Racha de tirones: {_stutters.Count} en 30 s", Palette.Neg))
+            // Windows composing the game (something over it): more stutters until it has the screen to itself again.
+            // Said once a stretch, again only if it lasts another ten minutes.
+            ?? Hold("composed", s.Composed >= 30, 0, now, () => new("composed",
+                "Windows está componiendo el juego" + (s.Over is { } o ? $" ({Diagnosis.OverlayName(o)} se puso encima)" : " (algo encima)") +
+                ": da más tirones. Alt+Tab dos veces suele arreglarlo", Palette.Warn), cooldown: 600);
     }
 
     /// <summary>The alert when its condition has held for <paramref name="seconds"/> and it was not said in the last two minutes.</summary>
-    private Alert? Hold(string key, bool on, double seconds, double now, Func<Alert> make)
+    private Alert? Hold(string key, bool on, double seconds, double now, Func<Alert> make, double cooldown = Cooldown)
     {
-        if (!on) { _since.Remove(key); return null; }
+        if (!on || Off.Contains(key)) { _since.Remove(key); if (cooldown > Cooldown) _said.Remove(key); return null; }
         if (!_since.TryGetValue(key, out var from)) _since[key] = from = now;
         if (now - from < seconds) return null;
-        if (_said.TryGetValue(key, out var last) && now - last < Cooldown) return null;
+        if (_said.TryGetValue(key, out var last) && now - last < cooldown) return null;
         _said[key] = now;
         return make();
     }

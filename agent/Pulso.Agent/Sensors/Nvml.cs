@@ -41,7 +41,7 @@ public sealed partial class Nvml : IDisposable
 
     public void Fill(GpuInfo gpu)
     {
-        gpu.Driver = _driver;
+        gpu.Driver = GpuDriver.Current() ?? _driver; // the installed one, even if it changed after the agent started
         gpu.ClockMax = _clockMax;
         if (!_ok) return;
         try

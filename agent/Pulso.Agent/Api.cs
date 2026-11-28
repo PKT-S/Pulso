@@ -20,6 +20,46 @@ public static class Api
             catch (Exception) { return Results.NotFound(); }
         });
 
+        // Where a game's graphics settings changed from one session to the next, and what changed (at most 12 keys each).
+        app.MapGet("/api/settings-changes", (Db db) =>
+        {
+            var rows = db.Query("SELECT id, lower(exe), start_ms, game_settings FROM sessions WHERE end_ms IS NOT NULL AND game_settings IS NOT NULL ORDER BY start_ms",
+                r => (Id: r.GetInt64(0), Exe: r.GetString(1), Start: r.GetInt64(2), Settings: r.GetString(3)));
+            var list = new List<object>();
+            foreach (var g in rows.GroupBy(r => r.Exe))
+            {
+                Dictionary<string, string>? prev = null;
+                foreach (var s in g)
+                {
+                    var cur = s.Settings.Split('\n').Select(l => l.Split('=', 2)).Where(p => p.Length == 2).GroupBy(p => p[0]).ToDictionary(x => x.Key, x => x.Last()[1]);
+                    if (prev is not null)
+                    {
+                        var diff = cur.Keys.Union(prev.Keys).Where(k => cur.GetValueOrDefault(k) != prev.GetValueOrDefault(k)).OrderBy(k => k).Take(12)
+                            .Select(k => new { key = k, from = prev.GetValueOrDefault(k), to = cur.GetValueOrDefault(k) }).ToList();
+                        if (diff.Count > 0) list.Add(new { exe = g.Key, sessionId = s.Id, start = s.Start, changes = diff });
+                    }
+                    prev = cur;
+                }
+            }
+            return Results.Ok(list);
+        });
+
+        // The clips saved during a session (from the Videos folder): when they end, how long they are, where they are.
+        app.MapGet("/api/sessions/{id:long}/clips", (long id, Db db) =>
+        {
+            var s = db.Query("SELECT start_ms, end_ms FROM sessions WHERE id=$id AND end_ms IS NOT NULL", r => (r.GetInt64(0), r.GetInt64(1)), ("$id", id));
+            if (s.Count == 0) return Results.NotFound();
+            return Results.Ok(Sessions.Clips.During(DateTimeOffset.FromUnixTimeMilliseconds(s[0].Item1), DateTimeOffset.FromUnixTimeMilliseconds(s[0].Item2)));
+        });
+
+        // Every stutter of every session, for the widget's CSV export (at most 200 000).
+        app.MapGet("/api/export/events", (Db db) => Results.Ok(db.Query("""
+            SELECT session_id, t, ms, cause, COALESCE(detail, '') FROM events ORDER BY session_id, t LIMIT 200000
+            """, r => new { s = r.GetInt64(0), t = r.GetDouble(1), ms = r.GetDouble(2), cause = r.GetString(3), detail = r.GetString(4) })));
+
+        // The session cut into matches (loading screens and time out of the game), each with its exact FPS and 1% low.
+        app.MapGet("/api/sessions/{id:long}/matches", (long id, Db db) => Results.Ok(Sessions.Matches.Of(db, id)));
+
         // Drivers (DPC/ISR) and other programs over a session, and how often Pulso's own reads coincided with stutters.
         app.MapGet("/api/sessions/{id:long}/causes", (long id, Db db) =>
         {
@@ -36,7 +76,10 @@ public static class Api
                 SELECT COUNT(*), SUM(CASE WHEN overlap & 1 THEN 1 ELSE 0 END), SUM(CASE WHEN dpc_ms IS NOT NULL THEN 1 ELSE 0 END)
                 FROM events WHERE session_id=$id AND precise = 1 AND ms < 500
                 """, r => new { stutters = r.GetInt32(0), duringSensors = r.IsDBNull(1) ? 0 : r.GetInt32(1), withDrivers = r.IsDBNull(2) ? 0 : r.GetInt32(2) }, ("$id", id))[0];
-            return Results.Ok(new { drivers, procs, s[0].composed, s[0].sensorDuty, s[0].seconds, precise = ov });
+            var covers = db.Query("SELECT t, mode, fills, windows FROM covers WHERE session_id=$id ORDER BY t",
+                r => new { t = r.GetDouble(0), mode = r.GetInt32(1), fills = r.GetInt32(2) == 1, above = JsonDocument.Parse(r.GetString(3)).RootElement.Clone() },
+                ("$id", id));
+            return Results.Ok(new { drivers, procs, s[0].composed, s[0].sensorDuty, s[0].seconds, precise = ov, covers });
         });
 
         // What caused the stutters over a period (only those analysed with exact times), and the drivers' totals.

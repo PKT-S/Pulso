@@ -46,6 +46,7 @@ public static class Synthetic
                     GpuMax = Math.Round(J(g.Gpu, 0.08)), CpuMax = Math.Round(J(g.Cpu, 0.08), 1), Ping = double.IsNaN(g.Ping) ? null : Math.Round(J(g.Ping, 0.3), 1),
                     Stutters = (int)Math.Round(minutes * J(gi == 0 ? 2.2 : 0.4, 0.6)), Driver = day >= driverDay ? "621.24" : "616.10",
                     GameRamMax = Math.Round(J(g.Ram, 0.1), 2), RamMax = Math.Round(J(g.Ram + 13, 0.06), 1),
+                    RamSpeed = 6000, OsBuild = day >= History.Today.AddDays(-20) ? "26100.9974" : "26100.9800", GameVersion = day >= History.Today.AddDays(-9) ? "1.2.0" : "1.1.4",
                 });
             }
         }
@@ -114,6 +115,35 @@ public static class Synthetic
         var lane = Enumerable.Range(0, 400).Select(i => r.NextDouble() < 0.06 ? Math.Round(r.NextDouble() * 0.6, 2) : 0.02).ToArray();
         for (var i = 198; i < 202; i++) lane[i] = Math.Round(0.3 + r.NextDouble() * (ev % 5 == 0 ? 6 : 0.8), 2);
         return new BoxData(frames, -2000, 10, lane);
+    }
+
+    public static List<History.Change> SettingsChanges() =>
+        [new(History.Today.AddDays(-5), "settings", "deadlock.exe", "", History.SettingsText([("sg.ShadowQuality", "3", "1"), ("setting.r_citadel_ssao_quality", "3", "2")]))];
+
+    public static List<ClipRow> Clips(SessionRow s)
+    {
+        var total = s.Minutes * 60;
+        if (total < 30 * 60) return [];
+        return [.. new[] { 0.31, 0.58, 0.77 }.Select((f, i) => new ClipRow(Math.Round(total * f), 90, $"{s.Name} {s.Start:yyyy.MM.dd} - clip {i + 1}.DVR.mp4", ""))];
+    }
+
+    public static List<MatchRow> Matches(SessionRow s)
+    {
+        var total = s.Minutes * 60;
+        if (total < 20 * 60) return [];
+        var n = Math.Clamp((int)(s.Minutes / 22), 2, 6);
+        var r = new Random((int)s.Id * 31);
+        var list = new List<MatchRow>();
+        for (var i = 0; i < n; i++)
+        {
+            double a = total * i / n, b = total * (i + 1) / n, min = (b - a) / 60;
+            var bad = i == n - 1;
+            var fps = (s.Fps ?? 160) * (bad ? 0.86 : 1 + (r.NextDouble() - 0.5) * 0.06);
+            var low = (s.Low ?? 90) * (bad ? 0.68 : 1 + (r.NextDouble() - 0.4) * 0.08);
+            var st = (int)Math.Round(min * (bad ? 3.4 : 1.6 + r.NextDouble() * 0.6));
+            list.Add(new MatchRow(i + 1, a, b, Math.Round(min, 1), Math.Round(fps, 1), Math.Round(low, 1), st, Math.Round(st / min, 2)));
+        }
+        return list;
     }
 
     public static CausesData Causes(SessionRow s) => new(

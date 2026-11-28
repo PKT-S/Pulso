@@ -2,19 +2,18 @@
 
 Monitor de rendimiento para jugar: frametimes, 1% / 0,1% low, cuello de botella, temperaturas, ping al servidor
 del juego y el porqué de cada tirón. Graba cada sesión para analizarla después (horas por juego, calendario,
-rendimiento por juego y driver, repetición de sesiones).
+rendimiento por juego y driver, repetición de sesiones). Todo en un widget nativo: sin web ni puertos abiertos.
 
 ```
-agent/Pulso.Agent   Agente .NET 10: sensores (LibreHardwareMonitor + NVML), frames (PresentMon), red, SQLite, API
-agent/Pulso.Widget  Widget nativo (WPF) siempre encima
-web/                Dashboard: React 19 + Vite + Tailwind + Motion + uPlot + ECharts
-scripts/            build, arranque y autoarranque
+agent/Pulso.Agent   Agente .NET 10: sensores (LibreHardwareMonitor + NVML), frames (PresentMon), red, SQLite
+agent/Pulso.Widget  Widget nativo (WPF): en vivo, sesiones y análisis
+scripts/            build, instalación, arranque y autoarranque
 ```
 
 ## Requisitos
 
 - **Windows 10 u 11 de 64 bits.**
-- Para compilarlo: **SDK de .NET 10** y **Node.js 22 o superior** (con npm).
+- Para compilarlo: **SDK de .NET 10**.
 - Para usarlo: los runtimes **.NET Desktop Runtime 10** y **ASP.NET Core Runtime 10** (vienen con el SDK; en un
   PC sin el SDK, Windows ofrece descargarlos la primera vez que se abre).
 - Opcional, **[PawnIO](https://pawnio.eu)**: el driver con el que el agente lee la temperatura y el consumo de la CPU
@@ -38,9 +37,10 @@ nuevas de Windows 11.
 Doble clic (o desde la terminal) en `scripts\`:
 
 ```
-build.cmd         compila el dashboard y el agente en dist\build
+build.cmd         compila el agente y el widget en dist\build y pasa los tests (si uno falla, se para)
+test.cmd          pasa los tests contra lo compilado en dist\build
 install.cmd       lo instala o actualiza en C:\Program Files\Pulso (pide administrador)
-start-pulso.cmd   arranca el agente como administrador y abre http://127.0.0.1:7461
+start-pulso.cmd   abre el widget, que arranca el agente como administrador
 autostart.cmd     arrancarlo al entrar en Windows (tarea programada)
 uninstall.cmd     quita la tarea, el agente y Program Files\Pulso (tus sesiones se quedan)
 ```
@@ -48,13 +48,10 @@ uninstall.cmd     quita la tarea, el agente y Program Files\Pulso (tus sesiones 
 Después de instalarlo, **Pulso aparece en el menú Inicio**: abre el widget y, si el agente no está en marcha, lo
 arranca (Windows pide permiso de administrador).
 
-En Edge o Chrome: menú › Aplicaciones › *Instalar Pulso* para abrirlo en su propia ventana.
-
-**Widget** (botón *Widget* del dashboard, o `Pulso.Widget.exe`): ventana nativa sin bordes, translúcida y siempre
-encima, que no quita el foco al juego ni sale en Alt+Tab. Se adapta a su forma (barra, apaisada, normal, vertical).
-Arrástrala, cambia su tamaño desde cualquier borde, doble clic abre el dashboard y clic derecho da opacidad, fijar
-posición y cerrar. Recuerda posición y tamaño en `%LOCALAPPDATA%\Pulso\widget.json`. Siempre corre como usuario
-normal (el agente la abre a través de explorer.exe).
+**Widget** (`Pulso.Widget.exe`): ventana nativa sin bordes, translúcida y siempre encima, que no quita el foco al
+juego ni sale en Alt+Tab. Se adapta a su forma (barra, apaisada, normal, vertical). Arrástrala, cambia su tamaño
+desde cualquier borde, doble clic abre la vista completa y clic derecho da *Análisis*, opacidad, fijar posición y
+cerrar. Recuerda posición y tamaño en `%LOCALAPPDATA%\Pulso\widget.json`. Siempre corre como usuario normal.
 
 - Se graba solo: un juego que lleva 15 s en primer plano a pantalla completa (o listado en
   `%LOCALAPPDATA%\Pulso\games.txt`) abre una sesión; termina cuando cierras el juego. Menos de 2 min se descarta.
@@ -73,10 +70,13 @@ El agente corre como administrador, así que no debe poder usarse como puerta de
   alguien la crea antes (o pone un enlace), la aparta y crea la suya. Nunca escribe en carpetas de usuario.
 - **PresentMon** se comprueba (SHA-256 y firma de Intel) al instalar, y el agente vuelve a comprobar el hash antes de
   cada arranque.
-- **Red**: solo `127.0.0.1:7461`; rechaza otras webs (Origin) y DNS rebinding (Host); CSP estricta (solo sus propios
-  scripts, sin iframes); máximo 8 conexiones en vivo; sin ninguna función que ejecute comandos o escriba archivos.
-- **Dependencias**: versiones exactas con al menos 14 días, archivos de bloqueo, `ignore-scripts`, auditoría y firmas
-  verificadas (`npm audit`, `npm audit signatures`, `dotnet list package --vulnerable`, `dotnet nuget verify`).
+- **Sin red ni web**: el agente no abre ningún puerto. El widget le habla por una tubería con nombre de Windows
+  (`\\.\pipe\Pulso.Agent`) que solo admite a tu usuario y a los administradores, nunca desde la red ni desde apps
+  aisladas (navegadores incluidos). Solo un administrador puede crear otra instancia de la tubería, y el widget
+  comprueba que al otro lado está `Pulso.Agent.exe` de su propia carpeta antes de enviar nada. Máximo 8 conexiones
+  en vivo; ninguna función ejecuta comandos ni escribe archivos.
+- **Dependencias**: versiones exactas con al menos 14 días, archivo de bloqueo, auditoría y firmas verificadas
+  (`dotnet list package --vulnerable`, `dotnet nuget verify`).
 
 Si Windows dice que "la ejecución de scripts está deshabilitada", usa los `.cmd` (saltan esa restricción solo para
 ese script, sin cambiar la política del sistema).
@@ -85,13 +85,12 @@ ese script, sin cambiar la política del sistema).
 
 ```powershell
 cd agent; dotnet run --project Pulso.Agent -- --track MiJuego.exe --min-minutes 0.5   # forzar un proceso
-cd web;   npm run dev                                                                # :5173, proxy al agente
 ```
 
-Sin agente, el dashboard usa datos de ejemplo (aviso "Sin agente · datos de ejemplo").
-Diagnóstico (solo con `--debug`): `/api/debug/presenters` (qué procesos presentan frames) y `/api/debug/sensors`.
+Diagnóstico (solo con `--debug`, por la tubería): `/api/debug/presenters` (qué procesos presentan frames) y
+`/api/debug/sensors`. `PULSO_WIDGET_DEMO=full` abre el widget con datos de ejemplo, sin agente.
 
-Dependencias fijadas a versiones exactas con al menos 14 días (`web/.npmrc`, `packages.lock.json`);
+Dependencias fijadas a versiones exactas con al menos 14 días (`packages.lock.json`);
 PresentMon 2.6.0 se descarga con verificación SHA-256 (`scripts/get-presentmon.ps1`).
 
 ## Licencia
@@ -105,4 +104,4 @@ Incluye o descarga software de terceros con sus propias licencias:
 - [PresentMon](https://github.com/GameTechDev/PresentMon) (Intel) — MIT; se descarga al compilar, no está en el repositorio
 - Fuentes [JetBrains Mono](https://github.com/JetBrains/JetBrainsMono) y [Public Sans](https://github.com/uswds/public-sans)
   — SIL Open Font License 1.1 (`agent/Pulso.Widget/Fonts/`)
-- Los paquetes de NuGet y npm listados en `packages.lock.json` y `web/package-lock.json`, cada uno con la suya.
+- Los paquetes de NuGet listados en `packages.lock.json`, cada uno con la suya.

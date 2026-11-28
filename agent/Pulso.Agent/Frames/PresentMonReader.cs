@@ -7,7 +7,7 @@ namespace Pulso.Agent.Frames;
 /// <see cref="System.Diagnostics.Stopwatch"/>), 0 if PresentMon did not give it. <paramref name="Mode"/>: 1 independent flip
 /// (the game owns the screen), 2 composed by Windows (something is drawn over it, or windowed), 0 unknown.</summary>
 public readonly record struct Frame(int Pid, string App, double Ms, double? GpuBusy, double? CpuBusy, double? Latency,
-                                    long Qpc = 0, double? CpuWait = null, double? GpuWait = null, byte Mode = 0);
+                                    long Qpc = 0, double? CpuWait = null, double? GpuWait = null, byte Mode = 0, double? PcLatency = null);
 
 /// <summary>
 /// Runs PresentMon (Intel, ETW-based: nothing is injected into the game, so anti-cheats are not involved)
@@ -52,7 +52,8 @@ public sealed class PresentMonReader(FrameHub hub, ILogger<PresentMonReader> log
         // Frame start times on the QPC clock, so a stutter is placed where it happened and not when PresentMon delivered
         // it (it hands frames over in batches up to ~1 s late). Dropped if this PresentMon refuses the option.
         if (_qpc) psi.ArgumentList.Add("--qpc_time");
-        foreach (var a in new[] { "--output_stdout", "--no_console_stats", "--v2_metrics", "--no_track_input",
+        // Classic columns: only they carry MsPCLatency, the latency NVIDIA Reflex games report (--track_pc_latency).
+        foreach (var a in new[] { "--output_stdout", "--no_console_stats", "--track_pc_latency", "--no_track_input",
                      "--session_name", "PulsoAgent", "--stop_existing_session",
                      "--exclude", "Pulso.Agent.exe", "--exclude", "dwm.exe" })
             psi.ArgumentList.Add(a);
@@ -64,32 +65,16 @@ public sealed class PresentMonReader(FrameHub hub, ILogger<PresentMonReader> log
         _ = Task.Run(async () => { while (await p.StandardError.ReadLineAsync(ct) is { } e) log.LogDebug("PresentMon: {Line}", e); }, ct);
         using var reg = ct.Register(() => { try { if (!p.HasExited) p.Kill(true); } catch { /* already gone */ } });
 
-        int iApp = -1, iPid = -1, iFt = -1, iGpu = -1, iCpu = -1, iLat = -1, iQpc = -1, iCw = -1, iGw = -1, iMode = -1;
+        var csv = new PresentMonCsv();
         var started = Environment.TickCount64;
         var lines = 0L;
         Status = "running";
         while (await p.StandardOutput.ReadLineAsync(ct) is { } line)
         {
-            if (line.StartsWith("Application,", StringComparison.Ordinal))
-            {
-                var h = line.Split(',');
-                int Col(params string[] names) { foreach (var n in names) { var i = Array.IndexOf(h, n); if (i >= 0) return i; } return -1; }
-                iApp = Col("Application"); iPid = Col("ProcessID");
-                iFt = Col("FrameTime", "MsBetweenPresents"); iGpu = Col("GPUBusy", "MsGPUBusy");
-                iCpu = Col("CPUBusy", "MsCPUBusy"); iLat = Col("DisplayLatency", "MsUntilDisplayed");
-                iQpc = Col("CPUStartQPC", "TimeInQPC"); iCw = Col("CPUWait", "MsCPUWait"); iGw = Col("GPUWait", "MsGPUWait");
-                iMode = Col("PresentMode");
-                continue;
-            }
-            if (iFt < 0) continue;
-            var c = line.Split(',');
-            if (c.Length <= iFt) continue;
-            if (!double.TryParse(c[iFt], NumberStyles.Float, CultureInfo.InvariantCulture, out var ms) || ms <= 0 || ms > 5000) continue;
-            int.TryParse(c[iPid], out var pid);
-            long qpc = 0;
-            if (iQpc >= 0 && iQpc < c.Length) long.TryParse(c[iQpc], NumberStyles.Integer, CultureInfo.InvariantCulture, out qpc);
+            if (csv.TryHeader(line)) continue;
+            if (csv.Row(line) is not { } frame) continue;
             lines++;
-            hub.Add(new Frame(pid, c[iApp], ms, Num(c, iGpu), Num(c, iCpu), Num(c, iLat), qpc, Num(c, iCw), Num(c, iGw), Mode(c, iMode)));
+            hub.Add(frame);
         }
         // A PresentMon that does not know --qpc_time stops at once without output: start it again without the option.
         if (_qpc && lines == 0 && Environment.TickCount64 - started < 5000 && p.HasExited && p.ExitCode != 0)
@@ -99,18 +84,6 @@ public sealed class PresentMonReader(FrameHub hub, ILogger<PresentMonReader> log
         }
         Status = p.HasExited && p.ExitCode != 0 ? $"exit {p.ExitCode}" : "stopped";
     }
-
-    /// <summary>"Hardware: Independent Flip", "Hardware Composed: Independent Flip" → 1; "Composed: Flip", "Composed: Copy…" → 2.</summary>
-    private static byte Mode(string[] c, int i)
-    {
-        if (i < 0 || i >= c.Length) return 0;
-        var m = c[i];
-        if (m.StartsWith("Hardware", StringComparison.Ordinal)) return 1;
-        return m.StartsWith("Composed", StringComparison.Ordinal) ? (byte)2 : (byte)0;
-    }
-
-    private static double? Num(string[] c, int i) =>
-        i >= 0 && i < c.Length && double.TryParse(c[i], NumberStyles.Float, CultureInfo.InvariantCulture, out var v) ? v : null;
 
     public override async Task StopAsync(CancellationToken ct)
     {
