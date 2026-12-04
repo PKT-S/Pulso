@@ -67,7 +67,7 @@ jobs:
         with:
           name: Pulso-${{ steps.version.outputs.version }}-win-x64
           path: |
-            dist/Pulso-v*-win-x64.zip
+            dist/Pulso-win-x64.zip
             dist/SHA256SUMS.txt
           if-no-files-found: error
           retention-days: 7
@@ -86,17 +86,10 @@ jobs:
           name: Pulso-${{ needs.build.outputs.version }}-win-x64
           path: dist
 
-      # The same file under a fixed name, for .../releases/latest/download/Pulso-win-x64.zip (SHA256SUMS.txt lists both).
-      - name: Copia con nombre fijo
-        shell: pwsh
-        env:
-          VERSION: ${{ needs.build.outputs.version }}
-        run: Copy-Item "dist/Pulso-$env:VERSION-win-x64.zip" dist/Pulso-win-x64.zip
-
       # Proof that the ZIP came out of this workflow: gh attestation verify Pulso-win-x64.zip --repo <owner>/<repo>
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
-          subject-path: dist/*.zip
+          subject-path: dist/Pulso-win-x64.zip
 
       # gh comes with GitHub's runners: no third-party action gets the token.
       - name: Publicar la release
@@ -114,6 +107,6 @@ jobs:
             $newer = @($stable | Where-Object { $_ -match '^v\d+\.\d+\.\d+$' -and [version]$_.Substring(1) -gt [version]$env:TAG.Substring(1) })
             $flags += if ($newer.Count) { '--latest=false' } else { '--latest' }
           }
-          $assets = @(Get-ChildItem dist/*.zip | ForEach-Object FullName) + (Resolve-Path dist/SHA256SUMS.txt).Path
+          $assets = (Resolve-Path dist/Pulso-win-x64.zip).Path, (Resolve-Path dist/SHA256SUMS.txt).Path
           gh release create $env:TAG @assets @flags --repo $env:GITHUB_REPOSITORY
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

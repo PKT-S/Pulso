@@ -1,7 +1,7 @@
 ﻿# Packs the build in dist\build (compiled and tested by build.ps1) into the ZIP that GitHub Releases offers for download:
-#   dist\Pulso-<version>-win-x64.zip   that version
-#   dist\Pulso-win-x64.zip             the same file under a fixed name, for .../releases/latest/download/Pulso-win-x64.zip
-#   dist\SHA256SUMS.txt                the SHA-256 of both
+#   dist\Pulso-win-x64.zip   the same name in every release, so .../releases/latest/download/Pulso-win-x64.zip always
+#                            gives the newest one (the version is in the release and in dist\release.txt inside)
+#   dist\SHA256SUMS.txt      its SHA-256
 # Inside, the same layout as the repository (dist\build and scripts\), so install.cmd installs it as it is: no .NET SDK
 # and no compiling. dist\release.txt tells install.ps1 it is a prebuilt release.
 param([Parameter(Mandatory)][string]$Version)
@@ -33,9 +33,8 @@ Set-Content "$stage\dist\release.txt" -Encoding ascii -Value @(
 # One double click from the top of the ZIP (scripts\release\Instalar Pulso.cmd: UTF-8 without BOM and CRLF).
 Copy-Item (Join-Path $root 'scripts\release\Instalar Pulso.cmd') $stage
 
-$zip = Join-Path $root "dist\Pulso-$Version-win-x64.zip"
-$latest = Join-Path $root 'dist\Pulso-win-x64.zip'
-Remove-Item $zip, $latest -ErrorAction SilentlyContinue
+$zip = Join-Path $root 'dist\Pulso-win-x64.zip'
+Remove-Item $zip -ErrorAction SilentlyContinue
 Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
 # Entry by entry with '/' (the ZIP standard): Windows PowerShell's ZipFile.CreateFromDirectory writes '\', which other
 # unzip tools read as part of the file name.
@@ -48,9 +47,8 @@ try {
     }
 }
 finally { $archive.Dispose() }
-Copy-Item $zip $latest
 
-$sums = foreach ($f in $zip, $latest) { '{0}  {1}' -f (Get-FileHash $f -Algorithm SHA256).Hash.ToLower(), (Split-Path $f -Leaf) }
+$sums = '{0}  {1}' -f (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower(), (Split-Path $zip -Leaf)
 Set-Content (Join-Path $root 'dist\SHA256SUMS.txt') -Encoding ascii -Value $sums
 Write-Host "Listo: $zip"
 $sums | ForEach-Object { Write-Host $_ }
