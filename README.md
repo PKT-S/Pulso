@@ -1,5 +1,7 @@
 # Pulso
 
+![Pulso en vivo con Destiny 2: frametime, cuello de botella, red, GPU, CPU, memoria y disco](docs/captura-widget.png)
+
 Monitor de rendimiento para jugar: frametimes, 1% / 0,1% low, cuello de botella, temperaturas, ping al servidor
 del juego y a internet por separado, y el porqué de cada tirón. Graba cada sesión para analizarla después (horas por juego, calendario,
 rendimiento por juego y driver, repetición de sesiones). Todo en un widget nativo: sin web ni puertos abiertos.
