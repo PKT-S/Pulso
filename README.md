@@ -13,7 +13,7 @@ scripts/            build, instalación, arranque y autoarranque
 ## Requisitos
 
 - **Windows 10 u 11 de 64 bits.**
-- Para compilarlo: **SDK de .NET 10**.
+- Para compilarlo: **SDK de .NET 10** (`install.cmd` lo instala si falta).
 - Para usarlo: los runtimes **.NET Desktop Runtime 10** y **ASP.NET Core Runtime 10** (vienen con el SDK; en un
   PC sin el SDK, Windows ofrece descargarlos la primera vez que se abre).
 - Opcional, **[PawnIO](https://pawnio.eu)**: el driver con el que el agente lee la temperatura y el consumo de la CPU
@@ -46,42 +46,30 @@ CodeIntegrity › Operational, eventos 3077 y 3033.
 
 ## Instalación
 
-Pulso aún no tiene instalador: se compila en tu PC y se instala con dos scripts. Son unos minutos y solo hay que
-hacerlo una vez (y otra cada vez que quieras actualizar).
+1. **Descarga Pulso**: en GitHub, *Code › Download ZIP*, y descomprímelo donde quieras (o `git clone
+   https://github.com/PKT-S/Pulso.git`).
+2. **Doble clic en `scripts\install.cmd`.** Hace todo solo y te pregunta lo justo:
+   - Si falta **.NET 10**, pregunta si lo instala. Usa `winget` con el paquete oficial de Microsoft, y Windows pide
+     permiso. Sin `winget`, abre la página de descarga.
+   - **Compila Pulso y pasa sus pruebas** con tu usuario. La primera vez tarda unos minutos y descarga PresentMon
+     2.6.0 desde el GitHub de Intel, comprobando su SHA-256 y su firma. Si una prueba falla, se para sin instalar.
+   - Pregunta si quieres que **grabe tus partidas desde que entras en Windows** (una tarea programada, sin pedir
+     permiso cada vez).
+   - Pide permiso de administrador **solo para copiarlo** a `C:\Program Files\Pulso` y crear **Pulso** en el menú
+     Inicio.
+   - **Lo abre.** Si Windows pide permiso para `Pulso.Agent.exe` (editor desconocido), acéptalo: hace falta para leer
+     temperaturas y el ping del servidor del juego. La primera vez, el widget te enseña lo básico.
 
-1. **Instala el SDK de .NET 10** (trae también los runtimes). Desde una terminal:
-
-   ```
-   winget install Microsoft.DotNet.SDK.10
-   ```
-
-   o descárgalo de [dotnet.microsoft.com](https://dotnet.microsoft.com/download/dotnet/10.0).
-
-2. **Descarga Pulso**: en GitHub, *Code › Download ZIP* y descomprímelo, o con git:
-
-   ```
-   git clone https://github.com/PKT-S/Pulso.git
-   ```
-
-3. *(Opcional)* **Instala [PawnIO](https://pawnio.eu)** si quieres ver la temperatura y el consumo de la CPU y los
-   ventiladores de la placa.
-
-4. **Compílalo**: doble clic en `scripts\build.cmd`. La primera vez descarga PresentMon 2.6.0 desde el GitHub de
-   Intel y comprueba su SHA-256 y su firma. Al final pasa los tests; si alguno falla, se para y no hay que instalar.
-
-5. **Instálalo**: doble clic en `scripts\install.cmd` y acepta el permiso de administrador. Copia Pulso a
-   `C:\Program Files\Pulso` y crea **Pulso** en el menú Inicio.
-
-6. **Ábrelo**: busca **Pulso** en el menú Inicio. Windows pide permiso de administrador para el agente
-   (`Pulso.Agent.exe`, editor desconocido); hace falta para leer temperaturas y el ping del servidor del juego. La
-   primera vez el widget te enseña lo básico.
-
-7. *(Opcional)* **Que arranque solo** al entrar en Windows: doble clic en `scripts\autostart.cmd`.
+Ábrelo con doble clic normal, no con *Ejecutar como administrador*. Pulso se compila con tu usuario y solo la copia
+pide permiso.
 
 A partir de ahí no hay que hacer nada más: cuando abres un juego a pantalla completa, Pulso empieza a grabar la sesión.
 
-**Actualizar**: descarga la versión nueva (o `git pull`) y repite los pasos 4 y 5. El instalador cierra Pulso antes
-de copiar, y tus sesiones grabadas se conservan.
+*(Opcional)* **[PawnIO](https://pawnio.eu)**: instálalo si quieres ver la temperatura y el consumo de la CPU y los
+ventiladores de la placa.
+
+**Actualizar**: descarga la versión nueva (o `git pull`) y vuelve a hacer doble clic en `install.cmd`. Solo recompila
+si el código ha cambiado, cierra Pulso antes de copiar y conserva tus sesiones grabadas.
 
 **Desinstalar**: doble clic en `scripts\uninstall.cmd`. Quita Pulso, su acceso y la tarea de inicio. Tus sesiones
 siguen en `%ProgramData%\Pulso`; borra esa carpeta si también quieres quitarlas.
@@ -89,7 +77,9 @@ siguen en `%ProgramData%\Pulso`; borra esa carpeta si también quieres quitarlas
 **Si algo falla:**
 
 - *«La ejecución de scripts está deshabilitada»*: usa los `.cmd`, no los `.ps1`.
-- *Windows pide instalar .NET al abrir Pulso*: falta el runtime; instala el SDK (paso 1) o el runtime que te ofrece.
+- *No se pudo instalar .NET 10*: instálalo a mano desde
+  [dotnet.microsoft.com](https://dotnet.microsoft.com/download/dotnet/10.0) (el «SDK» para Windows x64) y vuelve a
+  abrir `install.cmd`.
 - *Smart App Control bloquea Pulso*: ver la sección de arriba.
 - *El widget no enseña datos*: el agente no está en marcha. Pulsa *Arrancar Pulso* en el widget y acepta el permiso
   de administrador.
@@ -101,7 +91,7 @@ Doble clic (o desde la terminal) en `scripts\`:
 ```
 build.cmd         compila el agente y el widget en dist\build y pasa los tests (si uno falla, se para)
 test.cmd          pasa los tests contra lo compilado en dist\build
-install.cmd       lo instala o actualiza en C:\Program Files\Pulso (pide administrador)
+install.cmd       todo en uno: instala .NET 10 si falta, compila si hace falta, lo instala y lo abre
 start-pulso.cmd   abre el widget, que arranca el agente como administrador
 autostart.cmd     arrancarlo al entrar en Windows (tarea programada)
 uninstall.cmd     quita la tarea, el agente y Program Files\Pulso (tus sesiones se quedan)
