@@ -1,0 +1,426 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "Cómo funciona Pulso",
+    "locale": "es",
+    "output": "docs/arquitectura.html",
+    "quality_profile": "showcase",
+    "repository": {
+      "url": "https://github.com/PKT-S/Pulso.git",
+      "provider": "github",
+      "link_mode": "web",
+      "revision": "5639028a674e7226808758b60677d1f2ad636216"
+    }
+  },
+  "components": [
+    {
+      "id": "sensores",
+      "type": "backend",
+      "label": "Sensores",
+      "sublabel": "LibreHardwareMonitor · NVML",
+      "tag": "PawnIO · DPC por ETW",
+      "pos": [
+        620,
+        40
+      ],
+      "size": [
+        190,
+        64
+      ],
+      "sources": [
+        {
+          "path": "agent/Pulso.Agent/Sensors/HardwareMonitor.cs",
+          "line": 11,
+          "end_line": 15,
+          "label": "LibreHardwareMonitor + PawnIO"
+        },
+        {
+          "path": "agent/Pulso.Agent/Sensors/Nvml.cs",
+          "line": 7,
+          "end_line": 18,
+          "label": "NVML del driver NVIDIA"
+        },
+        {
+          "path": "agent/Pulso.Agent/Sensors/DpcMonitor.cs",
+          "line": 10,
+          "end_line": 16,
+          "label": "DPC/ISR por driver (ETW)"
+        }
+      ]
+    },
+    {
+      "id": "sqlite",
+      "type": "database",
+      "label": "pulso.db",
+      "sublabel": "SQLite en %ProgramData%",
+      "tag": "solo administradores",
+      "pos": [
+        940,
+        40
+      ],
+      "size": [
+        170,
+        64
+      ],
+      "sources": [
+        {
+          "path": "agent/Pulso.Agent/Storage/Db.cs",
+          "line": 5,
+          "end_line": 12,
+          "label": "SQLite en DataFolder"
+        },
+        {
+          "path": "agent/Pulso.Agent/Security.cs",
+          "line": 27,
+          "end_line": 52,
+          "label": "carpeta con ACL de admin"
+        },
+        {
+          "path": "agent/Pulso.Agent/Sessions/SessionRecorder.cs",
+          "line": 83,
+          "end_line": 99,
+          "label": "una muestra por segundo"
+        }
+      ]
+    },
+    {
+      "id": "juego",
+      "type": "external",
+      "label": "Juego",
+      "sublabel": "pantalla completa",
+      "pos": [
+        40,
+        200
+      ],
+      "size": [
+        150,
+        64
+      ],
+      "sources": [
+        {
+          "path": "agent/Pulso.Agent/Games/GameCatalog.cs",
+          "line": 10,
+          "end_line": 20,
+          "label": "nombre e icono del juego"
+        },
+        {
+          "path": "agent/Pulso.Agent/Live/LiveService.cs",
+          "line": 9,
+          "end_line": 13,
+          "label": "detección cada segundo"
+        }
+      ]
+    },
+    {
+      "id": "presentmon",
+      "type": "external",
+      "label": "PresentMon 2.6.0",
+      "sublabel": "Intel · tiempos de frame",
+      "tag": "SHA-256 comprobado",
+      "pos": [
+        330,
+        200
+      ],
+      "size": [
+        160,
+        64
+      ],
+      "sources": [
+        {
+          "path": "agent/Pulso.Agent/Frames/PresentMonReader.cs",
+          "line": 24,
+          "end_line": 61,
+          "label": "hash y arranque"
+        },
+        {
+          "path": "scripts/get-presentmon.ps1",
+          "line": 1,
+          "end_line": 12,
+          "label": "descarga verificada"
+        }
+      ]
+    },
+    {
+      "id": "agente",
+      "type": "backend",
+      "label": "Pulso.Agent",
+      "sublabel": "frames · red · sesiones",
+      "tag": "administrador",
+      "pos": [
+        620,
+        200
+      ],
+      "size": [
+        190,
+        76
+      ],
+      "sources": [
+        {
+          "path": "agent/Pulso.Agent/Program.cs",
+          "line": 17,
+          "end_line": 41,
+          "label": "solo elevado desde Program Files"
+        },
+        {
+          "path": "agent/Pulso.Agent/Live/LiveService.cs",
+          "line": 9,
+          "end_line": 13,
+          "label": "latido: 100 ms y 1 s"
+        }
+      ]
+    },
+    {
+      "id": "servidor",
+      "type": "external",
+      "label": "Servidor del juego",
+      "sublabel": "IP del tráfico del juego",
+      "pos": [
+        940,
+        170
+      ],
+      "size": [
+        170,
+        64
+      ],
+      "sources": [
+        {
+          "path": "agent/Pulso.Agent/Net/NetworkMonitor.cs",
+          "line": 11,
+          "end_line": 16,
+          "label": "ping 1/s, servidor por ETW"
+        },
+        {
+          "path": "agent/Pulso.Agent/Net/ServerLag.cs",
+          "line": 8,
+          "end_line": 16,
+          "label": "tirón: servidor alto, internet bien"
+        }
+      ]
+    },
+    {
+      "id": "internet",
+      "type": "external",
+      "label": "Internet",
+      "sublabel": "1.1.1.1 · y tu router",
+      "pos": [
+        940,
+        290
+      ],
+      "size": [
+        170,
+        64
+      ],
+      "sources": [
+        {
+          "path": "agent/Pulso.Agent/Net/NetworkMonitor.cs",
+          "line": 11,
+          "end_line": 18,
+          "label": "router y 1.1.1.1"
+        }
+      ]
+    },
+    {
+      "id": "jugador",
+      "type": "external",
+      "label": "Tú",
+      "sublabel": "juegas y miras el widget",
+      "icon": "person",
+      "pos": [
+        40,
+        400
+      ],
+      "size": [
+        150,
+        64
+      ]
+    },
+    {
+      "id": "widget",
+      "type": "frontend",
+      "label": "Pulso.Widget",
+      "sublabel": "WPF · en vivo y análisis",
+      "tag": "usuario normal",
+      "pos": [
+        340,
+        400
+      ],
+      "size": [
+        170,
+        64
+      ],
+      "sources": [
+        {
+          "path": "agent/Pulso.Widget/AgentPipe.cs",
+          "line": 33,
+          "end_line": 57,
+          "label": "verifica Pulso.Agent.exe"
+        },
+        {
+          "path": "agent/Pulso.Widget/LiveClient.cs",
+          "line": 65,
+          "end_line": 68,
+          "label": "WebSocket ws/live"
+        },
+        {
+          "path": "agent/Pulso.Widget/WidgetWindow.Start.cs",
+          "line": 50,
+          "end_line": 59,
+          "label": "arranca el agente (UAC)"
+        }
+      ]
+    },
+    {
+      "id": "tuberia",
+      "type": "messagebus",
+      "label": "\\\\.\\pipe\\Pulso.Agent",
+      "sublabel": "HTTP + WebSocket",
+      "tag": "sin puertos de red",
+      "pos": [
+        620,
+        400
+      ],
+      "size": [
+        190,
+        64
+      ],
+      "sources": [
+        {
+          "path": "agent/Pulso.Agent/Program.cs",
+          "line": 28,
+          "end_line": 41,
+          "label": "Kestrel en tubería con nombre"
+        },
+        {
+          "path": "agent/Pulso.Agent/Program.cs",
+          "line": 172,
+          "end_line": 176,
+          "label": "feed en vivo /ws/live"
+        }
+      ]
+    }
+  ],
+  "boundaries": [
+    {
+      "kind": "security-group",
+      "label": "Administrador · C:\\Program Files\\Pulso",
+      "wraps": [
+        "presentmon",
+        "agente"
+      ]
+    },
+    {
+      "kind": "region",
+      "label": "Red · ping cada segundo",
+      "wraps": [
+        "servidor",
+        "internet"
+      ]
+    }
+  ],
+  "connections": [
+    {
+      "id": "juega",
+      "from": "jugador",
+      "to": "juego",
+      "label": "juegas"
+    },
+    {
+      "id": "frames",
+      "from": "juego",
+      "to": "presentmon",
+      "label": "frames (ETW)",
+      "variant": "emphasis"
+    },
+    {
+      "id": "csv",
+      "from": "presentmon",
+      "to": "agente",
+      "label": "CSV por stdout",
+      "variant": "emphasis"
+    },
+    {
+      "id": "lee-sensores",
+      "from": "agente",
+      "to": "sensores",
+      "label": "lee cada 1 s"
+    },
+    {
+      "id": "graba",
+      "from": "agente",
+      "to": "sqlite",
+      "label": "graba sesiones"
+    },
+    {
+      "id": "ping-servidor",
+      "from": "agente",
+      "to": "servidor",
+      "label": "ping"
+    },
+    {
+      "id": "ping-internet",
+      "from": "agente",
+      "to": "internet",
+      "label": "ping"
+    },
+    {
+      "id": "escucha",
+      "from": "agente",
+      "to": "tuberia",
+      "label": "escucha",
+      "variant": "emphasis"
+    },
+    {
+      "id": "conecta",
+      "from": "widget",
+      "to": "tuberia",
+      "label": "conecta y verifica",
+      "variant": "security"
+    },
+    {
+      "id": "arranca",
+      "from": "widget",
+      "to": "agente",
+      "label": "arranca (UAC)",
+      "variant": "dashed"
+    },
+    {
+      "id": "muestra",
+      "from": "widget",
+      "to": "jugador",
+      "label": "FPS, tirones, avisos",
+      "variant": "emphasis"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "Instalación",
+      "items": [
+        "install.cmd instala .NET 10 si falta (winget, paquete de Microsoft)",
+        "Compila y pasa los tests con tu usuario",
+        "Solo la copia a Program Files pide administrador",
+        "El menú Inicio abre el widget con conhost.exe y dotnet.exe, firmados por Microsoft"
+      ]
+    },
+    {
+      "dot": "rose",
+      "title": "Seguridad",
+      "items": [
+        "El agente solo arranca elevado desde Program Files",
+        "Solo escribe en %ProgramData%\\Pulso, con permisos de administrador",
+        "Sin puertos: tubería con nombre solo para tu usuario y administradores",
+        "El widget comprueba que al otro lado está Pulso.Agent.exe"
+      ]
+    },
+    {
+      "dot": "emerald",
+      "title": "Qué graba",
+      "items": [
+        "Cada frame y un resumen por segundo: FPS, temperaturas, carga, RAM",
+        "Ping al servidor y a internet por separado",
+        "Cada tirón con su causa: CPU, GPU, driver, otro programa o composición"
+      ]
+    }
+  ]
+}

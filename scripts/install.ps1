@@ -170,6 +170,28 @@ else {
     }
     Write-Host '.NET 10 listo.'
 
+    # Optional: PawnIO, the driver the agent reads the CPU's temperature, clock and power (and the board's fans)
+    # through. Without it those show as «—» and everything else works. Pinned to the version Pulso is tested with,
+    # through winget (the package's own signed installer); Windows asks for permission to install a driver.
+    $pawnVersion = '2.2.0'
+    if (-not (Test-Path 'HKLM:\SYSTEM\CurrentControlSet\Services\PawnIO')) {
+        Write-Host ''
+        Write-Host 'Opcional: PawnIO es el driver con el que Pulso lee la temperatura, el reloj y el consumo de la CPU'
+        Write-Host 'y los ventiladores de la placa. Sin él esos datos salen como «—»; todo lo demás funciona.'
+        if (Ask "¿Instalo PawnIO $pawnVersion?") {
+            if (Get-Command winget -ErrorAction SilentlyContinue) {
+                Write-Host 'Instalando PawnIO (Windows pedirá permiso)…'
+                winget install --id namazso.PawnIO --exact --version $pawnVersion --source winget --accept-package-agreements --accept-source-agreements --disable-interactivity
+                if (Test-Path 'HKLM:\SYSTEM\CurrentControlSet\Services\PawnIO') { Write-Host 'PawnIO instalado.' }
+                else { Write-Host 'PawnIO no se instaló; puedes hacerlo luego desde https://pawnio.eu. Sigo sin él.' -ForegroundColor Yellow }
+            }
+            else {
+                Start-Process 'https://pawnio.eu'
+                Write-Host 'Se ha abierto la página de PawnIO: instálalo cuando quieras (Pulso lo detecta solo). Sigo sin él.'
+            }
+        }
+    }
+
     # ------------------------------------------------------------ step 2: compile and test
     if (Test-BuildFresh) {
         if ($release) { Step '2/3  Pulso ya viene compilado y probado (versión descargada).' }

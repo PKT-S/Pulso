@@ -22,7 +22,14 @@ public sealed partial class HardwareMonitor : IDisposable
     private readonly object _lock = new();
 
     public static bool IsElevated { get; } = new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(WindowsBuiltInRole.Administrator);
-    public static bool PawnIoInstalled { get; } = Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Services\PawnIO") is not null;
+    /// <summary>PawnIO's driver is installed. Checked again while it is missing (see <see cref="PickUpPawnIo"/>).</summary>
+    public static bool PawnIoInstalled { get; private set; } = HasPawnIo();
+
+    private static bool HasPawnIo()
+    {
+        using var key = Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Services\PawnIO");
+        return key is not null;
+    }
 
     [LibraryImport("kernel32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
@@ -57,10 +64,33 @@ public sealed partial class HardwareMonitor : IDisposable
     [GeneratedRegex(@"^CPU Core #(\d+)$")] private static partial Regex CoreRx();
     [GeneratedRegex(@"^CPU Core #(\d+) Thread #\d+$")] private static partial Regex ThreadRx();
 
+    private long _pawnChecked;
+
+    /// <summary>
+    /// PawnIO installed while the agent is running (from install.cmd, or by hand after seeing «Sin PawnIO»): LibreHardwareMonitor
+    /// only finds it when it opens, so every 15 s while it is missing the registry is checked again and, once it is there,
+    /// the sensors are opened afresh. Without this the CPU's temperature, clock and power stayed «—» until the agent
+    /// restarted, and closing the widget does not restart it.
+    /// </summary>
+    private void PickUpPawnIo()
+    {
+        if (PawnIoInstalled || !IsElevated) return;
+        var now = Environment.TickCount64;
+        if (now - _pawnChecked < 15_000) return;
+        _pawnChecked = now;
+        if (!HasPawnIo()) return;
+        PawnIoInstalled = true;
+        _log?.LogInformation("PawnIO instalado: se vuelven a abrir los sensores");
+        try { _computer.Close(); } catch (Exception e) { _log?.LogWarning("Cerrar los sensores: {Message}", e.Message); }
+        _boardOff = false;
+        _computer = Open(board: true);
+    }
+
     public HwReading Read()
     {
         lock (_lock)
         {
+            PickUpPawnIo();
             var gpu = new GpuInfo();
             var cpu = new CpuInfo();
             var ram = new RamInfo();

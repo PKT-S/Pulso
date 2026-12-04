@@ -5,3 +5,4 @@ obj/
 .taste-skill/
 *.log
 agent/tools/
+.archify/

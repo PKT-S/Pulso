@@ -15,13 +15,14 @@ scripts/            build, instalación, arranque y autoarranque
 **[Descargar Pulso para Windows x64](https://github.com/PKT-S/Pulso/releases/latest/download/Pulso-win-x64.zip)**
 (la última versión), o elige una en [Releases](https://github.com/PKT-S/Pulso/releases).
 
-1. **Descomprime el ZIP** donde quieras (clic derecho › *Extraer todo*).
+1. **Descomprime el ZIP** donde quieras (clic derecho › *Extraer todo…*). No lo abras desde dentro del ZIP: Windows
+   solo saca el archivo que pulsas y faltarían los demás.
 2. **Doble clic en `Instalar Pulso.cmd`.** Viene ya compilado y con sus pruebas pasadas en GitHub Actions: no hace
    falta el SDK de .NET ni compilar nada.
    - Si faltan **.NET Desktop Runtime 10** y **ASP.NET Core Runtime 10** (unos 100 MB), pregunta si los instala con
      `winget` (paquetes oficiales de Microsoft; Windows pide permiso).
-   - El resto es igual que en [*Instalación*](#instalación): pregunta si quieres el autoarranque, pide permiso de
-     administrador solo para copiarlo a `C:\Program Files\Pulso` y lo abre.
+   - El resto es igual que en [*Instalación*](#instalación): ofrece PawnIO (opcional), pregunta si quieres el
+     autoarranque, pide permiso de administrador solo para copiarlo a `C:\Program Files\Pulso` y lo abre.
 
 *(Opcional)* Para comprobar la descarga, compara `Get-FileHash Pulso-win-x64.zip` con el `SHA256SUMS.txt` de la release.
 
@@ -31,6 +32,24 @@ scripts/            build, instalación, arranque y autoarranque
 Cada versión la compila GitHub Actions a partir de una etiqueta (`.github/workflows/release.yml`): todo el mundo
 descarga los mismos archivos. Para publicar una, un mantenedor ejecuta `git tag v1.0.0` y `git push origin v1.0.0`.
 Una etiqueta con guion (`v1.0.0-beta`) sale como *pre-release*.
+
+## Cómo funciona
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/arquitectura-dark.png">
+  <img alt="Arquitectura de Pulso: el juego presenta frames que PresentMon pasa al agente (administrador, en Program Files); el agente lee los sensores, hace ping al servidor del juego y a internet, graba las sesiones en pulso.db y las sirve por una tubería con nombre al widget, que corre como usuario normal" src="docs/arquitectura-light.png">
+</picture>
+
+- **El agente** (`Pulso.Agent`) corre como administrador y solo desde `C:\Program Files\Pulso`. Arranca PresentMon
+  (tras comprobar su SHA-256) para tener el tiempo de cada frame, lee los sensores, hace ping al servidor del juego y
+  a internet cada segundo, y graba cada sesión en `%ProgramData%\Pulso\pulso.db`.
+- **El widget** (`Pulso.Widget`) corre como tu usuario. Habla con el agente por la tubería `\\.\pipe\Pulso.Agent`
+  (sin puertos de red) y comprueba que al otro lado está de verdad `Pulso.Agent.exe`. Si el agente no está en marcha,
+  lo arranca con el permiso de Windows.
+
+Versión interactiva, con cada pieza enlazada a su código: descarga
+[`docs/arquitectura.html`](docs/arquitectura.html) y ábrela en el navegador. Hecha con
+[Archify](https://github.com/tt-a1i/archify) a partir de [`docs/arquitectura.json`](docs/arquitectura.json).
 
 ## Requisitos
 
@@ -68,11 +87,15 @@ CodeIntegrity › Operational, eventos 3077 y 3033.
 
 ## Instalación
 
-1. **Descarga Pulso**: en GitHub, *Code › Download ZIP*, y descomprímelo donde quieras (o `git clone
-   https://github.com/PKT-S/Pulso.git`).
+1. **Descarga Pulso y descomprímelo**: en GitHub, *Code › Download ZIP*; luego clic derecho en el ZIP › *Extraer
+   todo…* (o `git clone https://github.com/PKT-S/Pulso.git`). No lo abras desde dentro del ZIP: Windows solo saca el
+   archivo que pulsas y faltarían los demás.
 2. **Doble clic en `scripts\install.cmd`.** Hace todo solo y te pregunta lo justo:
    - Si falta **.NET 10**, pregunta si lo instala. Usa `winget` con el paquete oficial de Microsoft, y Windows pide
      permiso. Sin `winget`, abre la página de descarga.
+   - Si no tienes **PawnIO**, pregunta si lo instala (opcional, versión 2.2.0 con `winget`). Es el driver con el
+     que Pulso lee la temperatura, el reloj y el consumo de la CPU y los ventiladores de la placa; sin él salen como
+     «—» y la tarjeta de CPU te lo dice.
    - **Compila Pulso y pasa sus pruebas** con tu usuario. La primera vez tarda unos minutos y descarga PresentMon
      2.6.0 desde el GitHub de Intel, comprobando su SHA-256 y su firma. Si una prueba falla, se para sin instalar.
    - Pregunta si quieres que **grabe tus partidas desde que entras en Windows** (una tarea programada, sin pedir
@@ -87,8 +110,8 @@ pide permiso.
 
 A partir de ahí no hay que hacer nada más: cuando abres un juego a pantalla completa, Pulso empieza a grabar la sesión.
 
-*(Opcional)* **[PawnIO](https://pawnio.eu)**: instálalo si quieres ver la temperatura y el consumo de la CPU y los
-ventiladores de la placa.
+Si dijiste que no a PawnIO, puedes instalarlo luego desde [pawnio.eu](https://pawnio.eu) (o volver a abrir
+`install.cmd`): el agente lo detecta solo en unos segundos, sin reiniciar nada.
 
 **Actualizar**: descarga la versión nueva (o `git pull`) y vuelve a hacer doble clic en `install.cmd`. Solo recompila
 si el código ha cambiado, cierra Pulso antes de copiar y conserva tus sesiones grabadas.
@@ -177,6 +200,11 @@ cd agent; dotnet run --project Pulso.Agent -- --track MiJuego.exe --min-minutes 
 
 Diagnóstico (solo con `--debug`, por la tubería): `/api/debug/presenters` (qué procesos presentan frames) y
 `/api/debug/sensors`. `PULSO_WIDGET_DEMO=full` abre el widget con datos de ejemplo, sin agente.
+
+El diagrama de *Cómo funciona* sale de `docs/arquitectura.json`. Si cambia la arquitectura, edítalo (sus `sources`
+apuntan a líneas de un commit concreto) y vuelve a generarlo con Archify:
+`archify finalize architecture docs/arquitectura.json docs/arquitectura.html --repo-root . --quality showcase`. Las
+imágenes `docs/arquitectura-*.png` son recortes de su captura en modo claro y oscuro.
 
 Dependencias fijadas a versiones exactas con al menos 14 días (`packages.lock.json`);
 PresentMon 2.6.0 se descarga con verificación SHA-256 (`scripts/get-presentmon.ps1`).

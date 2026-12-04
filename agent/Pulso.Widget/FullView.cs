@@ -339,6 +339,7 @@ public sealed class FullView : Grid
         var bottom = new StackPanel { Margin = new Thickness(0, 8, 0, 0) };
         bottom.Children.Add(_ccd);
         DockPanel.SetDock(_ccdPill, Dock.Right); _ccdPill.Margin = new Thickness(12, 0, 0, 0);
+        _ccdText.TextTrimming = TextTrimming.CharacterEllipsis; _ccdText.VerticalAlignment = VerticalAlignment.Center;
         _ccdRow.Children.Add(_ccdPill); _ccdRow.Children.Add(_ccdText);
         bottom.Children.Add(_ccdRow);
         var d = new DockPanel { LastChildFill = true };
@@ -575,6 +576,19 @@ public sealed class FullView : Grid
         var gameCcd = hasGame && cpu.N("gameCcd") is { } gc ? (int)gc : (int?)null;
         _ccd.Set(cores, ccds, vcache, gameCcd);
         CcdVerdict(g, hasGame, ccds, vcache, gameCcd);
+        // Temperature, clock and power come from the CPU's own registers: the agent needs administrator and the PawnIO
+        // driver for them. Without either, the card says which one is missing instead of three bare «—».
+        var pawn = r.O("agent").B("pawnIo");
+        if (ct is null && (!elevated || !pawn))
+        {
+            _ccdRow.Visibility = Visibility.Visible;
+            _ccdText.Text = !elevated ? "Abre Pulso como administrador para ver la CPU"
+                : "Instala PawnIO (pawnio.eu) para ver la CPU";
+            _ccdText.ToolTip = !elevated ? "La temperatura, el reloj y el consumo de la CPU necesitan el agente como administrador: cierra Pulso, ábrelo desde el menú Inicio y acepta el permiso de Windows."
+                : "La temperatura, el reloj y el consumo de la CPU se leen con el driver PawnIO (también los ventiladores de la placa). Instálalo desde pawnio.eu: Pulso lo detecta solo en unos segundos.";
+            _ccdPill.Set(!elevated ? "Sin admin." : "Sin PawnIO", Pill.Kind.Warn);
+        }
+        else _ccdText.ToolTip = null;
 
         // ---- ram and disk
         UpdateRam(r.O("ram"), hasGame);
