@@ -44,6 +44,56 @@ arregla: el archivo nuevo pasa una o dos veces y vuelve a bloquearse. Por eso:
 Para ver qué ha bloqueado: Visor de eventos › Registros de aplicaciones y servicios › Microsoft › Windows ›
 CodeIntegrity › Operational, eventos 3077 y 3033.
 
+## Instalación
+
+Pulso aún no tiene instalador: se compila en tu PC y se instala con dos scripts. Son unos minutos y solo hay que
+hacerlo una vez (y otra cada vez que quieras actualizar).
+
+1. **Instala el SDK de .NET 10** (trae también los runtimes). Desde una terminal:
+
+   ```
+   winget install Microsoft.DotNet.SDK.10
+   ```
+
+   o descárgalo de [dotnet.microsoft.com](https://dotnet.microsoft.com/download/dotnet/10.0).
+
+2. **Descarga Pulso**: en GitHub, *Code › Download ZIP* y descomprímelo, o con git:
+
+   ```
+   git clone https://github.com/PKT-S/Pulso.git
+   ```
+
+3. *(Opcional)* **Instala [PawnIO](https://pawnio.eu)** si quieres ver la temperatura y el consumo de la CPU y los
+   ventiladores de la placa.
+
+4. **Compílalo**: doble clic en `scripts\build.cmd`. La primera vez descarga PresentMon 2.6.0 desde el GitHub de
+   Intel y comprueba su SHA-256 y su firma. Al final pasa los tests; si alguno falla, se para y no hay que instalar.
+
+5. **Instálalo**: doble clic en `scripts\install.cmd` y acepta el permiso de administrador. Copia Pulso a
+   `C:\Program Files\Pulso` y crea **Pulso** en el menú Inicio.
+
+6. **Ábrelo**: busca **Pulso** en el menú Inicio. Windows pide permiso de administrador para el agente
+   (`Pulso.Agent.exe`, editor desconocido); hace falta para leer temperaturas y el ping del servidor del juego. La
+   primera vez el widget te enseña lo básico.
+
+7. *(Opcional)* **Que arranque solo** al entrar en Windows: doble clic en `scripts\autostart.cmd`.
+
+A partir de ahí no hay que hacer nada más: cuando abres un juego a pantalla completa, Pulso empieza a grabar la sesión.
+
+**Actualizar**: descarga la versión nueva (o `git pull`) y repite los pasos 4 y 5. El instalador cierra Pulso antes
+de copiar, y tus sesiones grabadas se conservan.
+
+**Desinstalar**: doble clic en `scripts\uninstall.cmd`. Quita Pulso, su acceso y la tarea de inicio. Tus sesiones
+siguen en `%ProgramData%\Pulso`; borra esa carpeta si también quieres quitarlas.
+
+**Si algo falla:**
+
+- *«La ejecución de scripts está deshabilitada»*: usa los `.cmd`, no los `.ps1`.
+- *Windows pide instalar .NET al abrir Pulso*: falta el runtime; instala el SDK (paso 1) o el runtime que te ofrece.
+- *Smart App Control bloquea Pulso*: ver la sección de arriba.
+- *El widget no enseña datos*: el agente no está en marcha. Pulsa *Arrancar Pulso* en el widget y acepta el permiso
+  de administrador.
+
 ## Usarlo
 
 Doble clic (o desde la terminal) en `scripts\`:
