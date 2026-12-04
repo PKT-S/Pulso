@@ -2,7 +2,7 @@
 # not available. With -Publish it also creates the GitHub release through the REST API (no GitHub CLI needed).
 #
 #   scripts\release-local.ps1 -Version v1.2.3             build + tests + ZIP in dist\, and how to upload it by hand
-#   scripts\release-local.ps1 -Version v1.2.3 -Publish    and create the release with the three files
+#   scripts\release-local.ps1 -Version v1.2.3 -Publish    and create the release with the ZIP and SHA256SUMS.txt
 #
 # The tag must already exist and point at the commit checked out (git tag v1.2.3; git push origin v1.2.3), with no
 # uncommitted changes, so the ZIP is exactly that commit. If the Release workflow is still active, pushing the tag
@@ -110,7 +110,7 @@ Assert-Checkout
 $env:CI = 'true'
 & "$PSScriptRoot\build.ps1"
 & "$PSScriptRoot\package-release.ps1" -Version $Version
-$assets = @("dist\Pulso-$Version-win-x64.zip", 'dist\Pulso-win-x64.zip', 'dist\SHA256SUMS.txt') | ForEach-Object { Join-Path $root $_ }
+$assets = @('dist\Pulso-win-x64.zip', 'dist\SHA256SUMS.txt') | ForEach-Object { Join-Path $root $_ }
 $repoName = Get-RepoName
 
 if ($Publish) { Publish-Release $repoName $assets; return }
@@ -119,6 +119,6 @@ Write-Host @"
 
 Para publicarla a mano: https://github.com/$repoName/releases/new
   Etiqueta $Version, título "Pulso $Version", "Generate release notes".$pre
-  Adjunta estos tres archivos:
+  Adjunta estos dos archivos:
 $($assets | ForEach-Object { "    $_" } | Out-String)O publícala desde aquí: scripts\release-local.ps1 -Version $Version -Publish
 "@

@@ -54,21 +54,21 @@ etiqueta nueva. La release lleva el ZIP, `SHA256SUMS.txt` y una atestación de o
    powershell -ExecutionPolicy Bypass -File scripts\release-local.ps1 -Version v1.2.0
    ```
 
-   Deja en `dist\` tres archivos: `Pulso-v1.2.0-win-x64.zip`, `Pulso-win-x64.zip` (el mismo, con nombre fijo para
-   el enlace directo) y `SHA256SUMS.txt`. Si una prueba falla, se para antes de empaquetar.
+   Deja en `dist\` dos archivos: `Pulso-win-x64.zip` (siempre con ese nombre, para que el enlace directo dé la
+   última versión) y `SHA256SUMS.txt`. Si una prueba falla, se para antes de empaquetar.
 
 3. Publica la release, de una de estas dos formas:
 
    - **Desde el script**: añade `-Publish`. Muestra el tipo de release (*latest*, normal o *pre-release*), pide
      confirmación y la crea con la API de GitHub usando el inicio de sesión de `git push` (o `$env:GITHUB_TOKEN`).
-     La crea primero como borrador y solo la hace pública cuando están subidos los tres archivos.
+     La crea primero como borrador y solo la hace pública cuando están subidos los dos archivos.
 
      ```powershell
      powershell -ExecutionPolicy Bypass -File scripts\release-local.ps1 -Version v1.2.0 -Publish
      ```
 
    - **A mano, desde la web**: *Releases › Draft a new release*, elige la etiqueta, título `Pulso v1.2.0`,
-     *Generate release notes*, adjunta los tres archivos de `dist\` y publica. Para una *pre-release* marca
+     *Generate release notes*, adjunta los dos archivos de `dist\` y publica. Para una *pre-release* marca
      *Set as a pre-release*; si ya hay una versión más alta, desmarca *Set as the latest release*.
 
 4. Vuelve a la rama principal: `git checkout main` (o la rama que uséis).
