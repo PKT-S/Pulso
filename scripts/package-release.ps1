@@ -19,7 +19,7 @@ Copy-Item $build "$stage\dist\build" -Recurse
 Copy-Item (Join-Path $root 'dist\build.ok') "$stage\dist\build.ok"
 # Only what installs, opens and removes Pulso: building and testing need the source, which the ZIP does not carry.
 Get-ChildItem (Join-Path $root 'scripts') -File |
-    Where-Object { $_.Name -notmatch '^(build|test|get-presentmon|package-release)\.' } |
+    Where-Object { $_.Name -notmatch '^(build|test|get-presentmon|package-release|release-local)\.' } |
     Copy-Item -Destination "$stage\scripts"
 Copy-Item (Join-Path $root 'LICENSE'), (Join-Path $root 'README.md') $stage
 Copy-Item (Join-Path $root 'licenses\*') "$stage\licenses"
