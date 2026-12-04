@@ -15,7 +15,8 @@ try {
     Copy-Item "$bin\Pulso.Tests.dll", "$bin\Pulso.Tests.deps.json", "$bin\Pulso.Tests.runtimeconfig.json" $tmp
     $out = & $Dotnet (Join-Path $tmp 'Pulso.Tests.dll') 2>&1 | Out-String
     $code = $LASTEXITCODE
-    if ($out -match '0x800711C7|Control de aplicaciones|Application Control') {
+    # Only on a user's PC: in CI (GitHub Actions sets CI) tests that did not run are a failure, never a pass.
+    if (-not $env:CI -and $out -match '0x800711C7|Control de aplicaciones|Application Control') {
         Write-Warning 'Smart App Control no dejó ejecutar los tests (archivo recién compilado). No cuenta como fallo; prueba otra vez tras recompilar.'
         exit 0
     }

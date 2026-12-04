@@ -6,5 +6,7 @@ $ErrorActionPreference = 'Stop'
 # does not matter (see install.ps1); conhost --headless keeps dotnet.exe's console hidden.
 $dll = Join-Path $env:ProgramFiles 'Pulso\Pulso.Widget.dll'
 if (-not (Test-Path $dll)) { throw 'Pulso no está instalado. Ejecuta antes scripts\install.cmd' }
-$dotnet = Join-Path $env:ProgramFiles 'dotnet\dotnet.exe'
+# The same x64 dotnet.exe as the shortcut (install.ps1, Get-LaunchDotnet): on Windows on ARM it is dotnet\x64.
+$arm = [Runtime.InteropServices.RuntimeInformation]::OSArchitecture -eq [Runtime.InteropServices.Architecture]::Arm64
+$dotnet = Join-Path $env:ProgramFiles $(if ($arm) { 'dotnet\x64\dotnet.exe' } else { 'dotnet\dotnet.exe' })
 Start-Process -FilePath (Join-Path $env:SystemRoot 'System32\conhost.exe') -ArgumentList '--headless', "`"$dotnet`"", "`"$dll`"", '--start-agent' -WorkingDirectory (Split-Path $dll)

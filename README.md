@@ -10,6 +10,42 @@ agent/Pulso.Widget  Widget nativo (WPF): en vivo, sesiones y análisis
 scripts/            build, instalación, arranque y autoarranque
 ```
 
+## Descargar (lo más fácil)
+
+**[Descargar Pulso para Windows x64](https://github.com/PKT-S/Pulso/releases/latest/download/Pulso-win-x64.zip)**
+(la última versión), o elige una en [Releases](https://github.com/PKT-S/Pulso/releases).
+
+1. **Descomprime el ZIP** donde quieras (clic derecho › *Extraer todo…*). No lo abras desde dentro del ZIP: Windows
+   solo saca el archivo que pulsas y faltarían los demás.
+2. **Doble clic en `Instalar Pulso.cmd`.** Viene ya compilado y con sus pruebas pasadas en GitHub Actions: no hace
+   falta el SDK de .NET ni compilar nada.
+   - Si faltan **.NET Desktop Runtime 10** y **ASP.NET Core Runtime 10** (unos 100 MB), pregunta si los instala con
+     `winget` (paquetes oficiales de Microsoft; Windows pide permiso).
+   - El resto es igual que en [*Instalación*](#instalación): ofrece PawnIO (opcional), pregunta si quieres el
+     autoarranque, pide permiso de administrador solo para copiarlo a `C:\Program Files\Pulso` y lo abre.
+
+*(Opcional)* **Comprobar que el ZIP salió de este repositorio**: cada release lleva una atestación de origen firmada
+por GitHub Actions. Con [GitHub CLI](https://cli.github.com):
+
+```
+gh attestation verify Pulso-win-x64.zip --repo PKT-S/Pulso
+```
+
+`SHA256SUMS.txt` solo comprueba que la descarga llegó entera: viene del mismo sitio que el ZIP, así que no prueba su
+origen.
+
+**Smart App Control**: Pulso no va firmado. El ZIP es igual para todos y su reputación en la nube de Microsoft crece
+con cada descarga, pero en un PC con Smart App Control activado `Pulso.Agent.exe` puede bloquearse igual que uno
+compilado en casa (ver [*Smart App Control*](#requisitos) más abajo).
+
+**Actualizar**: descarga el ZIP nuevo y vuelve a abrir `Instalar Pulso.cmd` (tus sesiones se conservan).
+**Desinstalar**: `scripts\uninstall.cmd`, dentro de la carpeta descomprimida.
+
+Cada versión la compila GitHub Actions a partir de una etiqueta (`.github/workflows/release.yml`): todo el mundo
+descarga los mismos archivos. Para publicar una, un mantenedor ejecuta `git tag v1.0.0` y `git push origin v1.0.0`.
+Solo `vX.Y.Z` sale como versión normal; cualquier otra (`v1.0.0-beta`, `v1.3.0.rc1`) sale como *pre-release*, y el
+enlace de descarga directa sigue dando la `vX.Y.Z` más alta.
+
 ## Cómo funciona
 
 <picture>
@@ -194,7 +230,8 @@ cambiarlo y compartirlo; si distribuyes una versión modificada, tiene que ser t
 Incluye o descarga software de terceros con sus propias licencias:
 
 - [LibreHardwareMonitor](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor) — MPL 2.0
-- [PresentMon](https://github.com/GameTechDev/PresentMon) (Intel) — MIT; se descarga al compilar, no está en el repositorio
+- [PresentMon](https://github.com/GameTechDev/PresentMon) (Intel) — MIT; se descarga al compilar, no está en el repositorio. El ZIP de las
+  releases lo incluye, con su licencia en `licenses/PresentMon-LICENSE.txt`
 - Fuentes [JetBrains Mono](https://github.com/JetBrains/JetBrainsMono) y [Public Sans](https://github.com/uswds/public-sans)
   — SIL Open Font License 1.1 (`agent/Pulso.Widget/Fonts/`)
 - Los paquetes de NuGet listados en `packages.lock.json`, cada uno con la suya.
