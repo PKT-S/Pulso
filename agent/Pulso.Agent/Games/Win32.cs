@@ -12,6 +12,7 @@ internal static partial class Win32
 
     [LibraryImport("user32.dll")] public static partial IntPtr GetForegroundWindow();
     [LibraryImport("user32.dll")] public static partial uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
+    [LibraryImport("user32.dll", EntryPoint = "GetClassNameW", StringMarshalling = StringMarshalling.Utf16)] private static partial int GetClassName(IntPtr hwnd, [Out] char[] name, int max);
     [LibraryImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)] public static partial bool GetWindowRect(IntPtr hwnd, out Rect rect);
     [LibraryImport("user32.dll")] public static partial IntPtr MonitorFromWindow(IntPtr hwnd, uint flags);
     [LibraryImport("user32.dll", EntryPoint = "GetMonitorInfoW")] [return: MarshalAs(UnmanagedType.Bool)] public static partial bool GetMonitorInfo(IntPtr monitor, ref MonitorInfo info);
@@ -27,7 +28,7 @@ internal static partial class Win32
     public static (int Pid, bool Fullscreen) Foreground()
     {
         var hwnd = GetForegroundWindow();
-        if (hwnd == IntPtr.Zero) return (0, false);
+        if (hwnd == IntPtr.Zero || IsPulsoWindow(hwnd)) return (0, false);
         GetWindowThreadProcessId(hwnd, out var pid);
         var full = false;
         if (GetWindowRect(hwnd, out var r))
@@ -37,6 +38,18 @@ internal static partial class Win32
                 full = r.Left <= mi.Monitor.Left && r.Top <= mi.Monitor.Top && r.Right >= mi.Monitor.Right && r.Bottom >= mi.Monitor.Bottom;
         }
         return ((int)pid, full);
+    }
+
+    /// <summary>
+    /// The widget's own windows. It runs inside dotnet.exe (signed, so Smart App Control lets it start), so its exe
+    /// name says nothing; WPF names its window class after the app, "HwndWrapper[Pulso.Widget;;guid]". Without this a
+    /// widget in front counts as a game and Pulso measures itself. A window that fakes the class only gets ignored.
+    /// </summary>
+    private static bool IsPulsoWindow(IntPtr hwnd)
+    {
+        var buf = new char[256];
+        var n = GetClassName(hwnd, buf, buf.Length);
+        return n > 0 && new string(buf, 0, n).StartsWith("HwndWrapper[Pulso.Widget;", StringComparison.Ordinal);
     }
 
     /// <summary>Full exe path; works for elevated / protected game processes with limited query rights.</summary>
@@ -133,7 +146,7 @@ internal static partial class Win32
         "explorer.exe", "dwm.exe", "chrome.exe", "msedge.exe", "firefox.exe", "opera.exe", "opera_gx.exe", "brave.exe", "vivaldi.exe",
         "discord.exe", "spotify.exe", "code.exe", "devenv.exe", "rider64.exe", "steamwebhelper.exe", "steam.exe", "epicgameslauncher.exe",
         "battle.net.exe", "eadesktop.exe", "galaxyclient.exe", "ms-teams.exe", "teams.exe", "slack.exe", "obs64.exe", "vlc.exe",
-        "mpc-hc64.exe", "presentmon.exe", "pulso.agent.exe", "applicationframehost.exe", "textinputhost.exe", "searchhost.exe",
+        "mpc-hc64.exe", "presentmon.exe", "pulso.agent.exe", "pulso.widget.exe", "applicationframehost.exe", "textinputhost.exe", "searchhost.exe",
         "shellexperiencehost.exe", "startmenuexperiencehost.exe", "lockapp.exe", "windowsterminal.exe", "conhost.exe",
         "nvidia overlay.exe", "nvidia app.exe", "radeonsoftware.exe", "msedgewebview2.exe", "photos.exe", "notepad.exe", "<unknown>",
     };
