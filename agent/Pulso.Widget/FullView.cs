@@ -585,7 +585,7 @@ public sealed class FullView : Grid
             _ccdText.Text = !elevated ? "Abre Pulso como administrador para ver la CPU"
                 : "Instala PawnIO (pawnio.eu) para ver la CPU";
             _ccdText.ToolTip = !elevated ? "La temperatura, el reloj y el consumo de la CPU necesitan el agente como administrador: cierra Pulso, ábrelo desde el menú Inicio y acepta el permiso de Windows."
-                : "La temperatura, el reloj y el consumo de la CPU se leen con el driver PawnIO (también los ventiladores de la placa). Instálalo desde pawnio.eu y vuelve a abrir Pulso.";
+                : "La temperatura, el reloj y el consumo de la CPU se leen con el driver PawnIO (también los ventiladores de la placa). Instálalo desde pawnio.eu: Pulso lo detecta solo en unos segundos.";
             _ccdPill.Set(!elevated ? "Sin admin." : "Sin PawnIO", Pill.Kind.Warn);
         }
         else _ccdText.ToolTip = null;

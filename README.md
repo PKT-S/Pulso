@@ -88,7 +88,7 @@ pide permiso.
 A partir de ahí no hay que hacer nada más: cuando abres un juego a pantalla completa, Pulso empieza a grabar la sesión.
 
 Si dijiste que no a PawnIO, puedes instalarlo luego desde [pawnio.eu](https://pawnio.eu) (o volver a abrir
-`install.cmd`) y reabrir Pulso.
+`install.cmd`): el agente lo detecta solo en unos segundos, sin reiniciar nada.
 
 **Actualizar**: descarga la versión nueva (o `git pull`) y vuelve a hacer doble clic en `install.cmd`. Solo recompila
 si el código ha cambiado, cierra Pulso antes de copiar y conserva tus sesiones grabadas.

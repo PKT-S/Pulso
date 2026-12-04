@@ -157,7 +157,7 @@ else {
             }
             else {
                 Start-Process 'https://pawnio.eu'
-                Write-Host 'Se ha abierto la página de PawnIO: instálalo cuando quieras y vuelve a abrir Pulso. Sigo sin él.'
+                Write-Host 'Se ha abierto la página de PawnIO: instálalo cuando quieras (Pulso lo detecta solo). Sigo sin él.'
             }
         }
     }
