@@ -15,7 +15,71 @@ public sealed partial class WidgetWindow
     private const int HotkeyId = 0x504C; // "PL"
 
     /// <summary>The message layer goes over the whole window, whatever the layout.</summary>
-    private void InitToast(Grid layer) => layer.Children.Add(_toast);
+    private void InitToast(Grid layer) { _layer = layer; layer.Children.Add(_toast); }
+    private Grid? _layer;
+
+    // ---- a newer version (Updates.cs)
+    private readonly DateTime _openedAt = DateTime.Now;
+    private DateTime _updateAsked = DateTime.MinValue;
+    private bool _updateAsking, _updateShown;
+    private UpdateCard? _updateCard;
+    public (string Tag, DateTime? Published)? NewerVersion { get; private set; }
+
+    /// <summary>Asks a minute after opening and then twice a day; tells once per run, out of a game, unless that
+    /// version was answered «Ahora no».</summary>
+    private void WatchUpdates(Snapshot s)
+    {
+        // Test aid: PULSO_WIDGET_DEMO_UPDATE=v1.0.1 with a demo shows the card at once (nothing is asked to GitHub).
+        if (Program.Demo)
+        {
+            if (!_updateShown && Environment.GetEnvironmentVariable("PULSO_WIDGET_DEMO_UPDATE") is { Length: > 0 } demo && s.Game is null)
+            { _updateShown = true; ShowUpdate(demo, DateTime.Now.AddDays(-1), "v1.0.0"); }
+            return;
+        }
+        if (Updates.Installed is null || !_set.UpdateCheck) return;
+        var now = DateTime.Now;
+        if (!_updateAsking && now - _openedAt > TimeSpan.FromSeconds(60) && now - _updateAsked > TimeSpan.FromHours(12))
+        {
+            _updateAsking = true;
+            _ = AskUpdates();
+        }
+        if (NewerVersion is { } n && !_updateShown && s.Game is null && n.Tag != _set.UpdateSkip) { _updateShown = true; ShowUpdate(n.Tag, n.Published, Updates.Installed); }
+    }
+
+    private async Task AskUpdates()
+    {
+        try { NewerVersion = await Updates.Newer(); }
+        finally { _updateAsked = DateTime.Now; _updateAsking = false; }
+    }
+
+    private void ShowUpdate(string tag, DateTime? published, string installed)
+    {
+        // Too small for the card (the bar, the band): the line at the top says it instead.
+        if (_layer is null || ActualWidth < 340 || ActualHeight < 250)
+        {
+            _toast.Show($"Pulso {tag} ya está aquí", Palette.Frames, 20, "Descargar", () => Updates.Open(tag));
+            return;
+        }
+        if (_updateCard is null)
+        {
+            var card = _updateCard = new UpdateCard();
+            card.Download += t => { Updates.Open(t); _ = DropUpdateCard(card); };
+            card.Later += t => { if (!Program.Demo) { _set.UpdateSkip = t; Save(); } _ = DropUpdateCard(card); };
+            _layer.Children.Add(card.Scrim);
+            _layer.Children.Add(card);
+        }
+        _updateCard.Scale = _mode == Mode.Full ? _scale : Math.Max(0.85, _scale);
+        _updateCard.Show(tag, published, installed);
+    }
+
+    /// <summary>Once it has slid away, the card leaves the window (its mark animates for as long as it is there).</summary>
+    private async Task DropUpdateCard(UpdateCard card)
+    {
+        await Task.Delay(700);
+        _layer?.Children.Remove(card.Scrim);
+        _layer?.Children.Remove(card);
+        if (_updateCard == card) _updateCard = null;
+    }
 
     /// <summary>The mark key: the first of these that no other program holds (Ctrl+Alt+M is often taken).</summary>
     private static readonly (string Name, uint Mods, uint Vk)[] MarkKeys = [("Ctrl+Alt+M", 0x3, 0x4D), ("Ctrl+Alt+K", 0x3, 0x4B), ("Ctrl+Alt+F8", 0x3, 0x77)];
@@ -59,6 +123,8 @@ public sealed partial class WidgetWindow
         _alerts.GpuTemp = _set.AlertGpuTemp; _alerts.CpuTemp = _set.AlertCpuTemp; _alerts.Off = [.. _set.AlertsOff];
         if (_set.Alerts && _alerts.Check(s) is { } a) _toast.Show(a.Text, a.Tone, _set.AlertSeconds);
         PassClicks(_set.ClickThrough && s.Game is not null && !s.Background && !_interactive);
+        WatchUpdates(s);
+        if (s.Game is not null && _updateCard is { Showing: true } uc) { uc.Hide(); _ = DropUpdateCard(uc); } // a game starts: out of the way
 
         if (s.Recording) { _wasRecording = true; _recGame = s.Game; return; }
         if (!_wasRecording) return;

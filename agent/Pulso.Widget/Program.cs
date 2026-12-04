@@ -45,6 +45,7 @@ public static class Program
         if (!first) { AllowSetForegroundWindow(-1); show.Set(); return 0; }
         ShowSignal = show;
         var app = new Application { ShutdownMode = ShutdownMode.OnMainWindowClose };
+        Crash.Install(app);
         return app.Run(new WidgetWindow());
     }
 }
@@ -89,6 +90,10 @@ public sealed class Settings
     public string? WeeklyDone { get; set; }
     /// <summary>Which motherboard header is the CPU cooler's fans: null picks by itself, "pump" shows the pump alone.</summary>
     public string? CpuFan { get; set; }
+    /// <summary>Once a day, ask GitHub whether there is a newer release (Updates.cs).</summary>
+    public bool UpdateCheck { get; set; } = true;
+    /// <summary>The version whose card was answered «Ahora no»: not shown again (Ajustes keeps its link).</summary>
+    public string? UpdateSkip { get; set; }
 
     private static readonly string File = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Pulso", "widget.json");
     private static readonly JsonSerializerOptions Json = new() { NumberHandling = System.Text.Json.Serialization.JsonNumberHandling.AllowNamedFloatingPointLiterals };

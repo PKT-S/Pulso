@@ -431,7 +431,7 @@ public sealed class ScrubBar : FrameworkElement
     {
         double W = ActualWidth, cy = ActualHeight / 2;
         dc.DrawRectangle(Brushes.Transparent, null, new Rect(0, 0, W, ActualHeight));
-        dc.DrawRoundedRectangle(Palette.Brush(Palette.Raised), null, new Rect(Pad, cy - 3, W - 2 * Pad, 6), 3, 3);
+        dc.DrawRoundedRectangle(Palette.Brush(Palette.Raised), null, new Rect(Pad, cy - 3, Math.Max(0, W - 2 * Pad), 6), 3, 3);
         foreach (var e in _events)
         {
             var x = X(e);

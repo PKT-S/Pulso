@@ -98,6 +98,9 @@ function Install-Copy {
     # A release unzipped by Explorer carries the "downloaded from the internet" mark on every file, and robocopy keeps
     # it. Once installed it is the same as a build compiled here, which has no mark (PresentMon was checked above).
     if ($release) { Get-ChildItem $dst -Recurse -File | Unblock-File }
+    # Which release is installed, for the widget's «hay una versión nueva» (Updates.cs). A copy compiled from the source
+    # has none (robocopy /MIR above has removed an older one), and is never told to update.
+    if ($release) { Copy-Item (Join-Path $root 'dist\release.txt') (Join-Path $dst 'release.txt') -Force }
 
     # "Pulso" in the Start menu (all users: a folder only administrators can change, so nothing else can repoint it).
     # It opens the widget as the normal user; the widget starts the agent itself, through Windows' permission prompt.

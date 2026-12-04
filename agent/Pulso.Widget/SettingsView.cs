@@ -23,6 +23,8 @@ public interface ISettingsHost
     void TestAlert();
     void OpenPrefsFolder();
     void Welcome();
+    /// <summary>A newer release than the installed one, if the last check found one (Updates.cs).</summary>
+    (string Tag, DateTime? Published)? NewerVersion { get; }
 }
 
 /// <summary>
@@ -185,6 +187,19 @@ public sealed class SettingsView : Page
         about.Children.Add(Row("Dónde se guardan", "Solo los administradores pueden leerlas o cambiarlas.", Key(@"%ProgramData%\Pulso")));
         about.Children.Add(Row("Ajustes del widget", "Posición, tamaño y todo lo de esta página (widget.json).", new Btn("Abrir carpeta", host.OpenPrefsFolder)));
         about.Children.Add(Row("Cómo funciona Pulso", "Qué hace falta, qué guarda y dónde, y por qué pide administrador.", new Btn("Abrir", host.Welcome)));
+        // ---- versions (Updates.cs)
+        if (Updates.Installed is null)
+            about.Children.Add(Row("Versión", "Compilada desde el código: se pone al día con git y install.cmd.", Key("Desde el código")));
+        else
+        {
+            var check = new Toggle(set.UpdateCheck);
+            check.Changed += v => { set.UpdateCheck = v; host.SavePrefs(); };
+            about.Children.Add(Row("Avisar de versiones nuevas",
+                $"Tienes la {Updates.Installed}. Dos veces al día pregunta a GitHub cuál es la última; GitHub solo ve tu IP. No descarga ni instala nada por su cuenta.", check));
+            if (host.NewerVersion is { } n)
+                about.Children.Add(Row($"Pulso {n.Tag} ya está aquí", "Descarga el ZIP y abre «Instalar Pulso.cmd». Tus sesiones y ajustes se quedan.",
+                    new Btn("Descargar", () => Updates.Open(n.Tag), primary: true)));
+        }
         _about.Body.Children.Add(about);
         Arrange();
     }
@@ -338,7 +353,7 @@ public sealed class SettingsView : Page
             _control.Measure(new Size(w, double.PositiveInfinity));
             var cw = _control.DesiredSize.Width;
             _stacked = w - cw < TextMin;
-            _text.Measure(new Size(_stacked ? w : w - cw, double.PositiveInfinity));
+            _text.Measure(new Size(_stacked ? w : Math.Max(0, w - cw), double.PositiveInfinity));
             var h = _stacked ? _text.DesiredSize.Height + _control.DesiredSize.Height + 10
                              : Math.Max(_text.DesiredSize.Height, _control.DesiredSize.Height);
             return new Size(w, Math.Max(60, h));
@@ -355,7 +370,7 @@ public sealed class SettingsView : Page
             }
             else
             {
-                _text.Arrange(new Rect(0, (size.Height - th) / 2, size.Width - cw, th));
+                _text.Arrange(new Rect(0, (size.Height - th) / 2, Math.Max(0, size.Width - cw), th));
                 _control.Arrange(new Rect(size.Width - cw, (size.Height - ch) / 2, cw, ch));
             }
             return size;

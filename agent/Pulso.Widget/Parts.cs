@@ -540,7 +540,7 @@ public sealed class LineChart : FrameworkElement
                 }
             }
             second.Freeze();
-            dc.PushClip(new RectangleGeometry(new Rect(x0 - 6, 0, pw + 12, y1)));
+            dc.PushClip(new RectangleGeometry(new Rect(x0 - 6, 0, Math.Max(0, pw + 12), Math.Max(0, y1))));
             dc.DrawGeometry(null, SecondPen(), second);
             dc.Pop();
         }
@@ -572,7 +572,7 @@ public sealed class LineChart : FrameworkElement
         fill.GradientStops.Add(new GradientStop(Palette.A(c, 0.32), 0));
         fill.GradientStops.Add(new GradientStop(Palette.A(c, 0.08), 0.6));
         fill.GradientStops.Add(new GradientStop(Palette.A(c, 0), 1));
-        dc.PushClip(new RectangleGeometry(new Rect(x0 - 6, 0, pw + 12, y1)));
+        dc.PushClip(new RectangleGeometry(new Rect(x0 - 6, 0, Math.Max(0, pw + 12), Math.Max(0, y1))));
         dc.DrawGeometry(Palette.Frozen(fill), null, area);
 
         Brush stroke = Palette.Brush(c);
@@ -744,7 +744,7 @@ public sealed class CcdMap : FrameworkElement
             if (_game == gi)
             {
                 dc.DrawRoundedRectangle(Palette.Brush(Palette.Cpu, 0.06), new Pen(Palette.Brush(Palette.Cpu, 0.25), 1),
-                    new Rect(gx - pad + 0.5, 0.5, gw + 2 * pad - 1, 56 + 2 * pad - 1), 10, 10);
+                    new Rect(gx - pad + 0.5, 0.5, Math.Max(0, gw + 2 * pad - 1), 56 + 2 * pad - 1), 10, 10);
             }
             var title = _ccds == 2 ? $"CCD{gi} · {(_vcache == gi ? "V-Cache" : _vcache is not null ? "frecuencia" : $"{size} núcleos")}" : $"{_v.Length} núcleos";
             var tt = T(title, _vcache == gi ? 0 : 1, dpi);

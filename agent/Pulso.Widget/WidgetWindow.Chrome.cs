@@ -253,9 +253,11 @@ public sealed partial class WidgetWindow
         int minW = Px(MinWidth), minH = Px(MinHeight);
         int maxW = wa.R - wa.L + 2 * m, maxH = wa.B - wa.T + 2 * m;
         int l = _dragRect.L, t = _dragRect.T, r = _dragRect.R, b = _dragRect.B;
-        if ((_edges & 1) != 0) l = Math.Clamp(l + dx, Math.Max(wa.L - m, r - maxW), r - minW);
+        // The lower bounds can pass the upper ones (the minimum size in pixels grows on a screen with more scaling, and
+        // the drag started on another screen): Math.Clamp would throw and close the widget, so the minimum size wins.
+        if ((_edges & 1) != 0) l = Math.Clamp(l + dx, Math.Min(Math.Max(wa.L - m, r - maxW), r - minW), r - minW);
         if ((_edges & 2) != 0) r = Math.Clamp(r + dx, l + minW, Math.Max(l + minW, Math.Min(wa.R + m, l + maxW)));
-        if ((_edges & 4) != 0) t = Math.Clamp(t + dy, Math.Max(wa.T - m, b - maxH), b - minH);
+        if ((_edges & 4) != 0) t = Math.Clamp(t + dy, Math.Min(Math.Max(wa.T - m, b - maxH), b - minH), b - minH);
         if ((_edges & 8) != 0) b = Math.Clamp(b + dy, t + minH, Math.Max(t + minH, Math.Min(wa.B + m, t + maxH)));
         SetWindowPos(Hwnd, 0, l, t, r - l, b - t, SWP_NOZORDER | SWP_NOACTIVATE);
     }

@@ -38,7 +38,8 @@ origen.
 con cada descarga, pero en un PC con Smart App Control activado `Pulso.Agent.exe` puede bloquearse igual que uno
 compilado en casa (ver [*Smart App Control*](#requisitos) más abajo).
 
-**Actualizar**: descarga el ZIP nuevo y vuelve a abrir `Instalar Pulso.cmd` (tus sesiones se conservan).
+**Actualizar**: cuando sale una versión nueva, el widget te avisa con un botón *Descargar*. Descarga el ZIP nuevo y
+vuelve a abrir `Instalar Pulso.cmd` (tus sesiones y ajustes se conservan). El aviso se puede quitar en *Ajustes*.
 **Desinstalar**: `scripts\uninstall.cmd`, dentro de la carpeta descomprimida.
 
 Cada versión la compila GitHub Actions a partir de una etiqueta (`.github/workflows/release.yml`): todo el mundo
@@ -144,6 +145,9 @@ siguen en `%ProgramData%\Pulso`; borra esa carpeta si también quieres quitarlas
 - *Smart App Control bloquea Pulso*: ver la sección de arriba.
 - *El widget no enseña datos*: el agente no está en marcha. Pulsa *Arrancar Pulso* en el widget y acepta el permiso
   de administrador.
+- *El widget se cierra solo*: los errores que no esperaba se guardan en `%LOCALAPPDATA%\Pulso\widget-errores.log`
+  (pégalo en la barra de direcciones del Explorador). Mándalo con lo que hacías cuando se cerró: no lleva datos
+  personales, solo qué falló y dónde.
 
 ## Usarlo
 
@@ -202,6 +206,10 @@ El agente corre como administrador, así que no debe poder usarse como puerta de
 - **El acceso del menú Inicio** está en la carpeta de todos los usuarios (solo administradores la cambian) y apunta a
   `conhost.exe` y `dotnet.exe` de las carpetas del sistema. El instalador comprueba que los dos tienen una firma válida
   de Microsoft antes de crearlo.
+- **Aviso de versiones nuevas**: en las versiones descargadas de Releases, el widget (nunca el agente) pregunta dos
+  veces al día a `api.github.com` cuál es la última. Solo lee el número de versión: no descarga ni instala nada, y
+  *Descargar* abre la página de la release en el navegador. GitHub ve tu IP, como al visitar la web; se apaga en
+  *Ajustes*. Lo compilado desde el código no pregunta nunca.
 - **Dependencias**: versiones exactas con al menos 14 días, archivo de bloqueo, auditoría y firmas verificadas
   (`dotnet list package --vulnerable`, `dotnet nuget verify`).
 

@@ -319,7 +319,7 @@ public sealed class DayBars : FrameworkElement
             dc.Pop();
             if (sel || _hover == i)
             {
-                var rc = new Rect(L + i * slot + 1, T - 4, slot - 2, H - B - T + 6);
+                var rc = new Rect(L + i * slot + 1, T - 4, Math.Max(0, slot - 2), Math.Max(0, H - B - T + 6));
                 dc.DrawRoundedRectangle(Palette.Brush(Palette.Text, sel ? 0.07 : 0.04), null, rc, 4, 4);
             }
         }
@@ -446,7 +446,7 @@ public sealed class TrendChart : FrameworkElement
             return;
         }
         // revealed from the left as the chart opens
-        dc.PushClip(new RectangleGeometry(new Rect(0, 0, L + (W - L) * Motion.SpringAt(_intro), H)));
+        dc.PushClip(new RectangleGeometry(new Rect(0, 0, Math.Max(0, L + (W - L) * Motion.SpringAt(_intro)), Math.Max(0, H))));
         for (var l = 0; l < _lines.Count; l++)
         {
             var line = _lines[l];

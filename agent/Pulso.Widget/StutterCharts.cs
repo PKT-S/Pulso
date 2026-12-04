@@ -189,7 +189,7 @@ public sealed class BlackBoxChart : FrameworkElement
         {
             var lbl = t == 0 ? "0" : (t > 0 ? "+" : "−") + (stepMs >= 1000 ? $"{Math.Abs(t) / 1000:0} s" : $"{Math.Abs(t):0}");
             var ft = Text(lbl, 10.5, Palette.Muted);
-            var x = Math.Clamp(X(t) - ft.Width / 2, 0, W - ft.Width);
+            var x = Math.Clamp(X(t) - ft.Width / 2, 0, Math.Max(0, W - ft.Width));
             dc.DrawText(ft, new Point(x, ay));
         }
     }
