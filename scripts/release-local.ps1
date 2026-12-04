@@ -106,6 +106,8 @@ function Publish-Release([string]$RepoName, [string[]]$Assets) {
 
 Assert-Checkout
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12   # Windows PowerShell 5.1
+# As in GitHub Actions: tests that Smart App Control did not let run are a failure, never a pass (scripts\test.ps1).
+$env:CI = 'true'
 & "$PSScriptRoot\build.ps1"
 & "$PSScriptRoot\package-release.ps1" -Version $Version
 $assets = @("dist\Pulso-$Version-win-x64.zip", 'dist\Pulso-win-x64.zip', 'dist\SHA256SUMS.txt') | ForEach-Object { Join-Path $root $_ }
