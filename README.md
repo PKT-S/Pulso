@@ -10,6 +10,28 @@ agent/Pulso.Widget  Widget nativo (WPF): en vivo, sesiones y análisis
 scripts/            build, instalación, arranque y autoarranque
 ```
 
+## Descargar (lo más fácil)
+
+**[Descargar Pulso para Windows x64](https://github.com/PKT-S/Pulso/releases/latest/download/Pulso-win-x64.zip)**
+(la última versión), o elige una en [Releases](https://github.com/PKT-S/Pulso/releases).
+
+1. **Descomprime el ZIP** donde quieras (clic derecho › *Extraer todo*).
+2. **Doble clic en `Instalar Pulso.cmd`.** Viene ya compilado y con sus pruebas pasadas en GitHub Actions: no hace
+   falta el SDK de .NET ni compilar nada.
+   - Si faltan **.NET Desktop Runtime 10** y **ASP.NET Core Runtime 10** (unos 100 MB), pregunta si los instala con
+     `winget` (paquetes oficiales de Microsoft; Windows pide permiso).
+   - El resto es igual que en [*Instalación*](#instalación): pregunta si quieres el autoarranque, pide permiso de
+     administrador solo para copiarlo a `C:\Program Files\Pulso` y lo abre.
+
+*(Opcional)* Para comprobar la descarga, compara `Get-FileHash Pulso-win-x64.zip` con el `SHA256SUMS.txt` de la release.
+
+**Actualizar**: descarga el ZIP nuevo y vuelve a abrir `Instalar Pulso.cmd` (tus sesiones se conservan).
+**Desinstalar**: `scripts\uninstall.cmd`, dentro de la carpeta descomprimida.
+
+Cada versión la compila GitHub Actions a partir de una etiqueta (`.github/workflows/release.yml`): todo el mundo
+descarga los mismos archivos. Para publicar una, un mantenedor ejecuta `git tag v1.0.0` y `git push origin v1.0.0`.
+Una etiqueta con guion (`v1.0.0-beta`) sale como *pre-release*.
+
 ## Requisitos
 
 - **Windows 10 u 11 de 64 bits.**
@@ -167,7 +189,8 @@ cambiarlo y compartirlo; si distribuyes una versión modificada, tiene que ser t
 Incluye o descarga software de terceros con sus propias licencias:
 
 - [LibreHardwareMonitor](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor) — MPL 2.0
-- [PresentMon](https://github.com/GameTechDev/PresentMon) (Intel) — MIT; se descarga al compilar, no está en el repositorio
+- [PresentMon](https://github.com/GameTechDev/PresentMon) (Intel) — MIT; se descarga al compilar, no está en el repositorio. El ZIP de las
+  releases lo incluye, con su licencia en `licenses/PresentMon-LICENSE.txt`
 - Fuentes [JetBrains Mono](https://github.com/JetBrains/JetBrainsMono) y [Public Sans](https://github.com/uswds/public-sans)
   — SIL Open Font License 1.1 (`agent/Pulso.Widget/Fonts/`)
 - Los paquetes de NuGet listados en `packages.lock.json`, cada uno con la suya.

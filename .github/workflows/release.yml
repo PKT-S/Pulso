@@ -1,0 +1,75 @@
+# Builds Pulso, runs its tests and publishes a ZIP that only has to be downloaded and installed (no .NET SDK, no
+# compiling), on every tag v* (git tag v1.2.3 && git push origin v1.2.3). A tag with a hyphen (v1.2.3-beta) makes a
+# pre-release. Run by hand (Actions > Release > Run workflow) it builds the ZIP as an artifact and publishes nothing.
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: windows-latest
+    permissions:
+      contents: write   # only to create the release
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+      DOTNET_NOLOGO: '1'
+    steps:
+      # Actions pinned to a commit, like the NuGet packages are pinned to exact versions.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: '10.0.x'
+
+      # The same build users run: PresentMon downloaded and checked (SHA-256), publish, and the tests against the
+      # published files. A failing test stops here, before anything is published.
+      - name: Compilar y pasar las pruebas
+        shell: powershell
+        run: ./scripts/build.ps1
+
+      - name: Versión
+        id: version
+        shell: pwsh
+        run: |
+          $v = if ($env:GITHUB_REF_TYPE -eq 'tag') { $env:GITHUB_REF_NAME } else { 'v0.0.0-dev.' + $env:GITHUB_SHA.Substring(0, 7) }
+          "version=$v" >> $env:GITHUB_OUTPUT
+
+      - name: Empaquetar
+        shell: powershell
+        run: ./scripts/package-release.ps1 -Version '${{ steps.version.outputs.version }}'
+
+      - name: Guardar el ZIP (ejecución manual)
+        if: github.ref_type != 'tag'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Pulso-${{ steps.version.outputs.version }}-win-x64
+          path: |
+            dist/*.zip
+            dist/SHA256SUMS.txt
+          retention-days: 7
+
+      # gh comes with GitHub's runners: no third-party action gets the token.
+      - name: Publicar la release
+        if: github.ref_type == 'tag'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          $assets = @(Get-ChildItem dist/*.zip | ForEach-Object FullName) + (Resolve-Path dist/SHA256SUMS.txt).Path
+          $flags = @('--title', "Pulso $env:TAG", '--generate-notes', '--verify-tag')
+          if ($env:TAG -match '-') { $flags += '--prerelease' } else { $flags += '--latest' }
+          gh release create $env:TAG @assets @flags --repo $env:GITHUB_REPOSITORY
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

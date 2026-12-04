@@ -1,6 +1,8 @@
 ﻿# Installs (or updates) Pulso with one double click on install.cmd:
-#   1. .NET 10: if the SDK is missing, offers to install it (winget, Microsoft's own signed package).
+#   1. .NET 10: if the SDK is missing, offers to install it (winget, Microsoft's own signed package). A prebuilt release
+#      (the ZIP from GitHub Releases, made by package-release.ps1) only needs the .NET 10 runtimes, not the SDK.
 #   2. Compiles Pulso and runs its tests, as the normal user, when there is no tested build newer than the source.
+#      A release is already compiled and tested: it skips this step.
 #   3. Asks for administrator only to copy it to Program Files, the only place it is allowed to run as administrator:
 #      ordinary users cannot write there, so no other program can swap its files for its own code.
 #   4. Opens it.
@@ -14,6 +16,9 @@ $dst = Join-Path $env:ProgramFiles 'Pulso'
 $lnk = Join-Path $env:ProgramData 'Microsoft\Windows\Start Menu\Programs\Pulso.lnk'
 $me = [Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()
 $admin = $me.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+# A prebuilt release (scripts\package-release.ps1, downloaded from GitHub Releases): compiled and tested by GitHub
+# Actions, without the source.
+$release = Test-Path (Join-Path $root 'dist\release.txt')
 
 function Step([string]$text) { Write-Host ''; Write-Host $text -ForegroundColor Cyan }
 function Ask([string]$question) { (Read-Host "$question (S/N)") -match '^\s*[sSyY]' }
@@ -22,6 +27,7 @@ function Ask([string]$question) { (Read-Host "$question (S/N)") -match '^\s*[sSy
 function Test-BuildFresh {
     $ok = Join-Path $root 'dist\build.ok'
     if (-not (Test-Path $ok) -or -not (Test-Path "$src\Pulso.Agent.exe") -or -not (Test-Path "$src\Pulso.Widget.dll")) { return $false }
+    if ($release) { return $true }   # no source to compare with: the release is the tested build
     $built = (Get-Item $ok).LastWriteTimeUtc
     $newer = Get-ChildItem (Join-Path $root 'agent') -Recurse -File |
         Where-Object { $_.FullName -notmatch '\\(bin|obj|tools)\\' -and $_.LastWriteTimeUtc -gt $built } | Select-Object -First 1
@@ -37,6 +43,12 @@ function Find-Dotnet {
     return $null
 }
 function Test-Sdk10([string]$dotnet) { $dotnet -and ((& $dotnet --list-sdks 2>$null) -match '^10\.') }
+# What a release runs on: the agent needs ASP.NET Core 10, the widget the Windows Desktop runtime 10.
+function Test-Runtime10([string]$dotnet) {
+    if (-not $dotnet) { return $false }
+    $runtimes = & $dotnet --list-runtimes 2>$null
+    return [bool](($runtimes -match '^Microsoft\.WindowsDesktop\.App 10\.') -and ($runtimes -match '^Microsoft\.AspNetCore\.App 10\.'))
+}
 
 # ---------------------------------------------------------------- step 3, as administrator
 function Install-Copy {
@@ -73,6 +85,9 @@ function Install-Copy {
     # Data only (no ACLs copied): the folder inherits Program Files' permissions (administrators write, users read).
     robocopy $src $dst /MIR /NFL /NDL /NJH /NJS /NP | Out-Null
     if ($LASTEXITCODE -ge 8) { throw "robocopy falló ($LASTEXITCODE)" }
+    # A release unzipped by Explorer carries the "downloaded from the internet" mark on every file, and robocopy keeps
+    # it. Once installed it is the same as a build compiled here, which has no mark (PresentMon was checked above).
+    if ($release) { Get-ChildItem $dst -Recurse -File | Unblock-File }
 
     # "Pulso" in the Start menu (all users: a folder only administrators can change, so nothing else can repoint it).
     # It opens the widget as the normal user; the widget starts the agent itself, through Windows' permission prompt.
@@ -115,25 +130,40 @@ if ($admin) {
 else {
     # ------------------------------------------------------------ step 1: .NET 10
     Step '1/3  Comprobando .NET 10…'
+    # A release only runs Pulso: the two .NET 10 runtimes are enough. From the source it is compiled: the SDK.
+    if ($release) {
+        $need = 'Pulso necesita .NET 10 de Microsoft (gratuito) para funcionar: .NET Desktop Runtime y ASP.NET Core Runtime.'
+        $packages = 'Microsoft.DotNet.DesktopRuntime.10', 'Microsoft.DotNet.AspNetCore.10'
+        $manual = 'el «.NET Desktop Runtime» y el «ASP.NET Core Runtime» para Windows x64'
+        $hasDotnet = { param($d) Test-Runtime10 $d }
+    }
+    else {
+        $need = 'Pulso necesita .NET 10 de Microsoft (gratuito) para compilarse y funcionar.'
+        $packages = @('Microsoft.DotNet.SDK.10')
+        $manual = 'el «SDK» para Windows x64'
+        $hasDotnet = { param($d) Test-Sdk10 $d }
+    }
     $dotnet = Find-Dotnet
-    if (-not (Test-Sdk10 $dotnet)) {
-        Write-Host 'Pulso necesita .NET 10 de Microsoft (gratuito) para compilarse y funcionar.'
+    if (-not (& $hasDotnet $dotnet)) {
+        Write-Host $need
         if (-not (Ask '¿Lo instalo ahora?')) {
             Write-Host 'Sin .NET 10 no se puede instalar Pulso. Puedes descargarlo de https://dotnet.microsoft.com/download/dotnet/10.0 y volver a abrir install.cmd.'
             exit 1
         }
         if (Get-Command winget -ErrorAction SilentlyContinue) {
-            # Microsoft's own package (signed by Microsoft); Windows asks for permission to install it.
+            # Microsoft's own packages (signed by Microsoft); Windows asks for permission to install them.
             Write-Host 'Instalando .NET 10 (unos minutos; Windows pedirá permiso)…'
-            winget install --id Microsoft.DotNet.SDK.10 --exact --source winget --accept-package-agreements --accept-source-agreements --disable-interactivity
+            foreach ($id in $packages) {
+                winget install --id $id --exact --source winget --accept-package-agreements --accept-source-agreements --disable-interactivity
+            }
         }
         else {
             Start-Process 'https://dotnet.microsoft.com/download/dotnet/10.0'
-            Write-Host 'Se ha abierto la página de .NET 10: descarga e instala el «SDK» para Windows x64 y vuelve a abrir install.cmd.'
+            Write-Host "Se ha abierto la página de .NET 10: descarga e instala $manual y vuelve a abrir install.cmd."
             exit 1
         }
         $dotnet = Find-Dotnet
-        if (-not (Test-Sdk10 $dotnet)) {
+        if (-not (& $hasDotnet $dotnet)) {
             Write-Host 'No se ha podido instalar .NET 10. Descárgalo de https://dotnet.microsoft.com/download/dotnet/10.0 y vuelve a abrir install.cmd.' -ForegroundColor Red
             exit 1
         }
@@ -141,7 +171,14 @@ else {
     Write-Host '.NET 10 listo.'
 
     # ------------------------------------------------------------ step 2: compile and test
-    if (Test-BuildFresh) { Step '2/3  Pulso ya está compilado y al día.' }
+    if (Test-BuildFresh) {
+        if ($release) { Step '2/3  Pulso ya viene compilado y probado (versión descargada).' }
+        else { Step '2/3  Pulso ya está compilado y al día.' }
+    }
+    elseif ($release) {
+        Write-Host 'Faltan archivos en esta copia de Pulso. Vuelve a descargar el ZIP y descomprímelo entero.' -ForegroundColor Red
+        exit 1
+    }
     else {
         Step '2/3  Compilando Pulso y pasando sus pruebas (unos minutos la primera vez)…'
         try { & "$PSScriptRoot\build.ps1" -Dotnet $dotnet }
