@@ -1,7 +1,7 @@
 # Pulso
 
 Monitor de rendimiento para jugar: frametimes, 1% / 0,1% low, cuello de botella, temperaturas, ping al servidor
-del juego y el porqué de cada tirón. Graba cada sesión para analizarla después (horas por juego, calendario,
+del juego y a internet por separado, y el porqué de cada tirón. Graba cada sesión para analizarla después (horas por juego, calendario,
 rendimiento por juego y driver, repetición de sesiones). Todo en un widget nativo: sin web ni puertos abiertos.
 
 ```
@@ -28,9 +28,21 @@ Funciona mejor con:
 - Los nombres de los ventiladores dependen de la placa: Pulso elige solo cuál es el de la CPU, y en el menú del
   widget (clic derecho › *Ventiladores de la CPU*) se puede escoger otro.
 
-**Smart App Control**: Pulso no va firmado, así que si Smart App Control está activado (Seguridad de Windows ›
-Control de aplicaciones y navegador) puede bloquear lo que compiles. Suele estar desactivado salvo en instalaciones
-nuevas de Windows 11.
+**Smart App Control** (Seguridad de Windows › Control de aplicaciones y navegador): Pulso no va firmado, y Smart App
+Control juzga cada `.exe` y `.dll` sin firma por su reputación en la nube de Microsoft. Un archivo que solo existe en tu
+PC puede pasar unos días y bloquearse después (por ejemplo, tras reiniciar), sin haber cambiado. Recompilar no lo
+arregla: el archivo nuevo pasa una o dos veces y vuelve a bloquearse. Por eso:
+
+- El acceso del menú Inicio abre el widget con dos programas de Windows firmados por Microsoft:
+  `conhost.exe --headless` (oculta la consola) y `dotnet.exe`, que ejecuta `Pulso.Widget.dll`. El `.exe` del widget ya
+  no hace falta para abrirlo.
+- El agente sigue siendo `Pulso.Agent.exe` (el widget comprueba que habla con él). Si un día Smart App Control lo
+  bloquea, verás su aviso al arrancar Pulso.
+- Las únicas soluciones definitivas son firmar Pulso con un certificado de confianza pública o desactivar Smart App
+  Control. Smart App Control no admite excepciones por programa.
+
+Para ver qué ha bloqueado: Visor de eventos › Registros de aplicaciones y servicios › Microsoft › Windows ›
+CodeIntegrity › Operational, eventos 3077 y 3033.
 
 ## Usarlo
 
@@ -46,9 +58,10 @@ uninstall.cmd     quita la tarea, el agente y Program Files\Pulso (tus sesiones 
 ```
 
 Después de instalarlo, **Pulso aparece en el menú Inicio**: abre el widget y, si el agente no está en marcha, lo
-arranca (Windows pide permiso de administrador).
+arranca (Windows pide permiso de administrador para `Pulso.Agent.exe`). El acceso abre el widget a través de
+`dotnet.exe` (ver *Smart App Control* arriba); `start-pulso.cmd` lo abre igual.
 
-**Widget** (`Pulso.Widget.exe`): ventana nativa sin bordes, translúcida y siempre encima, que no quita el foco al
+**Widget** (`Pulso.Widget.dll`): ventana nativa sin bordes, translúcida y siempre encima, que no quita el foco al
 juego ni sale en Alt+Tab. Se adapta a su forma (barra, apaisada, normal, vertical). Arrástrala, cambia su tamaño
 desde cualquier borde, doble clic le hace llenar la pantalla (otro lo devuelve a su sitio) y clic derecho da *Análisis*, opacidad, fijar posición y
 cerrar. En la vista completa, el engranaje junto a *En vivo* y *Análisis* abre *Ajustes*: dónde colocarlo eligiendo con
@@ -63,6 +76,12 @@ se queda ese trozo de pantalla como la barra de tareas: las ventanas maximizadas
   Sin administrador (desarrollo) van a `%LOCALAPPDATA%\Pulso`. La primera vez copia la base de datos antigua.
 - Como administrador lee además la temperatura y el consumo de la CPU (driver PawnIO) y detecta el servidor de
   juegos UDP (ETW). Sin administrador esos valores salen como "—".
+- **Red**: la tarjeta separa el ping al **servidor del juego** (línea continua) del ping a **internet** (1.1.1.1, línea
+  discontinua), cada uno con su jitter y su pérdida. Si el servidor sube y tu internet va bien, es el servidor: sale
+  el aviso *El servidor va a tirones* y la sesión lo marca en su gráfica de ping. Si suben los dos, es tu conexión
+  (aviso *Tu conexión va lenta*). El servidor solo aparece con un juego abierto; si no responde al ping, lo dice y
+  enseña solo internet. Los dos avisos se activan o quitan en *Ajustes*. Las sesiones grabadas antes de esta versión
+  tienen una sola línea de ping.
 
 ## Seguridad
 
@@ -79,6 +98,9 @@ El agente corre como administrador, así que no debe poder usarse como puerta de
   aisladas (navegadores incluidos). Solo un administrador puede crear otra instancia de la tubería, y el widget
   comprueba que al otro lado está `Pulso.Agent.exe` de su propia carpeta antes de enviar nada. Máximo 8 conexiones
   en vivo; ninguna función ejecuta comandos ni escribe archivos.
+- **El acceso del menú Inicio** está en la carpeta de todos los usuarios (solo administradores la cambian) y apunta a
+  `conhost.exe` y `dotnet.exe` de las carpetas del sistema. El instalador comprueba que los dos tienen una firma válida
+  de Microsoft antes de crearlo.
 - **Dependencias**: versiones exactas con al menos 14 días, archivo de bloqueo, auditoría y firmas verificadas
   (`dotnet list package --vulnerable`, `dotnet nuget verify`).
 

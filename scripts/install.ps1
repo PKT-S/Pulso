@@ -19,9 +19,26 @@ if ($hash -ne 'B2A706BC6AD475749E3B7E3409263AA1E6906D45BDCF993F6DBC0F660188F1AF'
 $sig = Get-AuthenticodeSignature $pm
 if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch 'O=Intel Corporation') { throw 'PresentMon.exe no tiene una firma válida de Intel' }
 
+# The widget is opened through Microsoft's signed hosts (see the shortcut below): conhost.exe --headless keeps the
+# console hidden and dotnet.exe runs Pulso.Widget.dll. Smart App Control judges an unsigned exe by cloud reputation,
+# and one that only runs on this PC can be blocked any day (it blocked Pulso.Widget.exe on 2026-11-30); the hosts
+# are signed and the DLL is still judged on its own. The agent stays Pulso.Agent.exe, which the widget checks for.
+$dotnet = Join-Path $env:ProgramFiles 'dotnet\dotnet.exe'
+$conhost = Join-Path $env:SystemRoot 'System32\conhost.exe'
+foreach ($h in $dotnet, $conhost) {
+    $sig = Get-AuthenticodeSignature $h
+    if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch 'O=Microsoft Corporation') { throw "$h no tiene una firma válida de Microsoft" }
+}
+# The open widget: Pulso.Widget.exe, or dotnet.exe running the installed Pulso.Widget.dll.
+function Get-Widget {
+    @(Get-Process Pulso.Widget -ErrorAction SilentlyContinue) + @(Get-CimInstance Win32_Process -Filter "Name='dotnet.exe'" |
+        Where-Object { $_.CommandLine -like "*$dst\Pulso.Widget.dll*" } | ForEach-Object { Get-Process -Id $_.ProcessId -ErrorAction SilentlyContinue })
+}
 # The widget first asked to close (WM_CLOSE): it gives back the strip of screen it may be keeping for itself.
-if (Get-Process Pulso.Widget -ErrorAction SilentlyContinue) { taskkill.exe /im Pulso.Widget.exe 2>&1 | Out-Null; Start-Sleep -Seconds 2 }
-Get-Process Pulso.Agent, Pulso.Widget -ErrorAction SilentlyContinue | Stop-Process -Force
+$w = Get-Widget
+if ($w) { $w | ForEach-Object { taskkill.exe /pid $_.Id 2>&1 | Out-Null }; Start-Sleep -Seconds 2 }
+Get-Process Pulso.Agent -ErrorAction SilentlyContinue | Stop-Process -Force
+Get-Widget | Stop-Process -Force
 Start-Sleep -Milliseconds 800
 # Data only (no ACLs copied): the folder inherits Program Files' permissions (administrators write, users read).
 robocopy $src $dst /MIR /NFL /NDL /NJH /NJS /NP | Out-Null
@@ -32,8 +49,8 @@ if ($LASTEXITCODE -ge 8) { throw "robocopy falló ($LASTEXITCODE)" }
 $lnk = Join-Path $env:ProgramData 'Microsoft\Windows\Start Menu\Programs\Pulso.lnk'
 $sh = New-Object -ComObject WScript.Shell
 $s = $sh.CreateShortcut($lnk)
-$s.TargetPath = Join-Path $dst 'Pulso.Widget.exe'
-$s.Arguments = '--start-agent'
+$s.TargetPath = $conhost
+$s.Arguments = "--headless `"$dotnet`" `"$(Join-Path $dst 'Pulso.Widget.dll')`" --start-agent"
 $s.WorkingDirectory = $dst
 $s.IconLocation = (Join-Path $dst 'Pulso.ico') + ',0'
 $s.Description = 'Rendimiento de tus partidas: FPS, tirones, temperaturas y ping'
