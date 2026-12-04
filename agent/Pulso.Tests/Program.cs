@@ -213,6 +213,49 @@ Test("Aviso de temperatura con tu límite", () =>
     Eq(null, never.Check(S(11)), "«Nunca»");
 });
 
+// ---------------------------------------------------------------- the game server's lag, told from the line's
+Test("Tirones del servidor: solo cuando internet va bien, y de 2 s o más", () =>
+{
+    // a minute at 38 ms (server) and 12 ms (internet), then: one late ping, a 3 s lag of the server alone, a lag of both
+    var rows = new List<(long T, double? Server, double? Internet)>();
+    for (var t = 0; t < 60; t++) rows.Add((t, 38 + t % 3, 12 + t % 2));
+    rows.Add((60, 140, 12));                                                    // one second: not a lag
+    rows.Add((61, 38, 12));
+    rows.Add((62, 120, 13)); rows.Add((63, 150, 12)); rows.Add((64, 130, 12)); // the server alone, 3 s
+    rows.Add((65, 39, 12));
+    rows.Add((66, 140, 90)); rows.Add((67, 150, 95));                          // both: your connection
+    rows.Add((68, 38, null)); rows.Add((69, null, 12));                         // lost pings are not lags
+    var lags = Pulso.Agent.Net.ServerLag.Find(rows);
+    Eq(1, lags.Count, "tirones");
+    Eq(62L, lags[0].Start, "empieza");
+    Eq(64L, lags[0].End, "acaba");
+    Near(150, lags[0].Peak, 0.01, "peor ping");
+    Near(12, lags[0].Internet, 0.01, "internet en ese momento");
+    Near(39, lags[0].Usual, 1, "lo normal del servidor");
+    Eq(0, Pulso.Agent.Net.ServerLag.Find(rows.Take(9).ToList()).Count, "sin lecturas suficientes, nada");
+});
+
+Test("Aviso «el servidor va a tirones» y el de tu conexión, por separado", () =>
+{
+    static Snapshot S(long sec, string net) => new()
+    {
+        Game = "Deadlock", Now = sec * 1000,
+        Raw = System.Text.Json.JsonDocument.Parse($$"""{"net":{{net}}}""").RootElement.Clone(),
+    };
+    var a = new Alerts();
+    var lag = a.Check(S(10, """{"serverLagging":true,"serverPing":140,"serverUsual":38,"internetPing":12}"""));
+    True(lag is { Key: "server" }, "avisa del servidor");
+    True(lag!.Text.Contains("140") && lag.Text.Contains("12 ms"), $"con los dos pings: {lag.Text}");
+    var off = new Alerts { Off = ["server"] };
+    Eq(null, off.Check(S(10, """{"serverLagging":true,"serverPing":140,"serverUsual":38,"internetPing":12}""")), "apagado");
+    // your connection: internet's ping at 4× its usual for 3 s
+    var c = new Alerts();
+    for (var t = 0; t < 30; t++) c.Check(S(t, """{"internetPing":12}"""));
+    Alerts.Alert? got = null;
+    for (var t = 30; t < 35 && got is null; t++) got = c.Check(S(t, """{"internetPing":60}"""));
+    True(got is { Key: "ping" } && got.Text.Contains("conexión"), $"avisa de tu conexión: {got?.Text}");
+});
+
 Test("Nombre del kit de RAM desde su referencia", () =>
 {
     Eq("Corsair Vengeance RGB", FullView.RamModel("Corsair", "CMH32GX5M2B6000Z30"));
@@ -235,4 +278,4 @@ Console.WriteLine($"{passed} bien, {failed} {(failed == 1 ? "fallo" : "fallos")}
 return failed;
 
 /// <summary>Changed only to get a build Smart App Control lets run (it judges each new file on its own).</summary>
-internal static class Build { public static readonly int BuildSalt = 40; }
+internal static class Build { public static readonly int BuildSalt = 41; }

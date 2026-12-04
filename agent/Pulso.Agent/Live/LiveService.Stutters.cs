@@ -20,7 +20,8 @@ public sealed partial class LiveService
 
     private sealed record Pending(FrameHub.BoxFrame F, double Median, long Id, long Arrived, bool Precise,
                                   double? Ping, double? PingMedian, string Server, double? Vram, double? VramTotal,
-                                  double? HardFaults, bool RamTight, string? RamOther, double? RamAvailable, double? Down, double? Up);
+                                  double? HardFaults, bool RamTight, string? RamOther, double? RamAvailable, double? Down, double? Up,
+                                  double? Internet, double? InternetUsual);
 
     /// <summary>On PresentMon's thread: the stutter appears live straight away; the analysis comes later.</summary>
     private void OnStutter(FrameHub.BoxFrame f, double median)
@@ -42,7 +43,7 @@ public sealed partial class LiveService
         var gpu = _reading?.Gpu;
         var p = new Pending(f, median, id, now, _hub.Last.Precise, _net.CurrentPing, _net.RecentMedian(), _net.Server?.ToString() ?? "1.1.1.1",
             gpu?.Vram, gpu?.VramTotal, _mem.GameHardFaults, tight, other is { Gb: >= 1 } o ? $"{o.Name} ocupaba {o.Gb:0.0} GB" : null, mem.Available,
-            _net.Rate.Down, _net.Rate.Up);
+            _net.Rate.Down, _net.Rate.Up, _net.Pings.Internet, _net.Usual.Internet);
         lock (_pendLock) { if (_pending.Count < 64) _pending.Add(p); }
     }
 
@@ -83,6 +84,11 @@ public sealed partial class LiveService
         {
             cause = "Pico de ping";
             detail = p.Ping is null ? $"ping perdido con {p.Server}" : $"{p.Ping:0} ms con {p.Server} (normal {pm:0} ms)";
+            // the server alone, or the line too: internet (1.1.1.1) measured at the same moment says which
+            if (p.Server != "1.1.1.1" && p is { Internet: { } inet, InternetUsual: { } iu })
+                detail += Net.ServerLag.High(inet, iu)
+                    ? $"; internet también subió ({inet:0} ms, normal {iu:0} ms): es tu conexión, no el servidor"
+                    : $"; internet iba normal ({inet:0} ms): fue el servidor";
             // a game needs well under 1 Mb/s: more than that is something else filling the line (bufferbloat)
             if (p.Down >= 10 || p.Up >= 3)
                 detail += $"; el PC estaba {(p.Down >= 10 ? $"descargando {p.Down:0} Mb/s" : $"subiendo {p.Up:0} Mb/s")} a la vez (otra descarga o una actualización llenaba la conexión)";

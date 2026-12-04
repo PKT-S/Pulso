@@ -368,8 +368,11 @@ public sealed class LineChart : FrameworkElement
     public double WindowS { get; init; } = 10;
     public double YFloor { get; set; } = 5;
     public string Unit { get; init; } = "ms";
+    /// <summary>The colour of a second line drawn beside the first (<see cref="SetSeries"/>): thinner, dashed, no fill.</summary>
+    public Color SecondTone { get; init; } = Palette.Soft;
 
     private readonly List<(double X, double Y)> _pts = [];
+    private readonly List<(double X, double Y)> _pts2 = [];
     private double _last, _top;
     private int _pid = -1, _hash;
 
@@ -422,17 +425,22 @@ public sealed class LineChart : FrameworkElement
         Update(frames.Count > 0);
     }
 
-    /// <summary>A history with one value per second, newest last (x = −n … 0).</summary>
-    public void SetSeries(double?[] values)
+    /// <summary>A history with one value per second, newest last (x = −n … 0), and optionally a second one to compare
+    /// it with, on the same scale.</summary>
+    public void SetSeries(double?[] values, double?[]? second = null)
     {
         var h = values.Length;
         foreach (var v in values) h = HashCode.Combine(h, v);
+        h = HashCode.Combine(h, second?.Length ?? -1);
+        foreach (var v in second ?? []) h = HashCode.Combine(h, v);
         var changed = h != _hash;
         _hash = h;
         if (changed)
         {
-            _pts.Clear();
+            _pts.Clear(); _pts2.Clear();
             for (var i = 0; i < values.Length; i++) if (values[i] is { } v) _pts.Add((i - (values.Length - 1), v));
+            if (second is not null)
+                for (var i = 0; i < second.Length; i++) if (second[i] is { } v) _pts2.Add((i - (second.Length - 1), v));
             _last = 0;
         }
         Update(changed);
@@ -442,6 +450,7 @@ public sealed class LineChart : FrameworkElement
     {
         double max = 0;
         foreach (var p in _pts) if (p.Y > max) max = p.Y;
+        foreach (var p in _pts2) if (p.Y > max) max = p.Y;
         var target = NiceCeil(Math.Max(YFloor, max * 1.12));
         var cur = _top <= 0 ? target : _top;
         var top = Math.Abs(target - cur) < 0.5 ? target : cur + (target - cur) * (target > cur ? 0.6 : 0.12);
@@ -501,17 +510,43 @@ public sealed class LineChart : FrameworkElement
             dc.DrawText(lab, new Point(x0 + s / WindowS * pw - lab.Width / 2, y1 + 6));
         }
 
-        if (_pts.Count < 2) { StopRipple(); return; }
-
         // Keep the slowest value of each 1.5px column, so no stutter is lost.
         var n = Math.Max(30, (int)(pw / 1.5));
-        var bx = new double[n]; var by = new double[n]; var has = new bool[n];
         var t0 = _last - WindowS;
-        foreach (var (x, v) in _pts)
+        (double[] X, double[] Y, bool[] Has) Columns(List<(double X, double Y)> pts)
         {
-            var k = Math.Clamp((int)((x - t0) / WindowS * n), 0, n - 1);
-            if (!has[k] || v > by[k]) { by[k] = v; bx[k] = x; has[k] = true; }
+            var cx = new double[n]; var cy = new double[n]; var ch = new bool[n];
+            foreach (var (x, v) in pts)
+            {
+                var k = Math.Clamp((int)((x - t0) / WindowS * n), 0, n - 1);
+                if (!ch[k] || v > cy[k]) { cy[k] = v; cx[k] = x; ch[k] = true; }
+            }
+            return (cx, cy, ch);
         }
+
+        // the second line under the first: thinner and dashed, so the two never rest on colour alone
+        if (_pts2.Count > 1)
+        {
+            var (sx, sy, sh) = Columns(_pts2);
+            var second = new StreamGeometry();
+            using (var g = second.Open())
+            {
+                var started = false;
+                for (var k = 0; k < n; k++)
+                {
+                    if (!sh[k]) continue;
+                    var p = new Point(X(sx[k]), Y(sy[k]));
+                    if (!started) { g.BeginFigure(p, false, false); started = true; } else g.LineTo(p, true, true);
+                }
+            }
+            second.Freeze();
+            dc.PushClip(new RectangleGeometry(new Rect(x0 - 6, 0, pw + 12, y1)));
+            dc.DrawGeometry(null, SecondPen(), second);
+            dc.Pop();
+        }
+
+        if (_pts.Count < 2) { StopRipple(); return; }
+        var (bx, by, has) = Columns(_pts);
 
         var line = new StreamGeometry();
         var area = new StreamGeometry();
@@ -569,6 +604,10 @@ public sealed class LineChart : FrameworkElement
         _ring.Opacity = 1;
         Ripple(hc);
     }
+
+    private Pen? _secondPen;
+    private Pen SecondPen() => _secondPen ??= Palette.Frozen(new Pen(Palette.Brush(SecondTone, 0.85), 1.5)
+        { LineJoin = PenLineJoin.Round, DashStyle = Palette.Frozen(new DashStyle([3, 2.5], 0)), DashCap = PenLineCap.Round });
 
     private void Ripple(Color c, bool restart = false)
     {

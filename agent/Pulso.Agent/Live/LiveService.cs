@@ -121,8 +121,9 @@ public sealed partial class LiveService : BackgroundService
             var r = _reading;
             var m = _mem.Current;
             if (paused) r = null; // nothing measured: no stale values in the recording
+            var (sp, ip) = _net.Pings;
             _rec.Sample(s?.Fps, s?.Frametime, s?.Low1, r?.Gpu.Temp, r?.Cpu.Temp, r?.Gpu.Load, r?.Gpu.Power, _net.CurrentPing, _net.Server?.ToString(),
-                m.Game?.Gb, m.Game?.HardFaults, m.Used, r?.Cpu.CcdLoad, r?.Cpu.OtherParked, r?.Cpu.GameCcd, _exp.Condition, s?.PcLatency);
+                m.Game?.Gb, m.Game?.HardFaults, m.Used, r?.Cpu.CcdLoad, r?.Cpu.OtherParked, r?.Cpu.GameCcd, _exp.Condition, s?.PcLatency, sp, ip);
         }
     }
 

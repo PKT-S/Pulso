@@ -234,16 +234,41 @@ public sealed class SessionView : Page
         }
         else st.Children.Add(Dashed("Sin datos de memoria: sesión grabada con una versión anterior de Pulso."));
 
-        st.Children.Add(Sub("Ping", null));
-        var pv = Nn(d.Ping);
-        if (_s.Ping is not null && pv.Length > 0)
+        if (d.SplitPing)
         {
+            // the server's line and the internet's (dashed): where only the server's rises, the server lagged; each such
+            // stretch found second by second is a dot at its worst ping
+            st.Children.Add(Sub("Ping", [("Servidor", Palette.Net, false), ("Internet", Palette.Soft, true)]));
+            var all = Nn(d.Server).Concat(Nn(d.Internet)).Concat(d.ServerLags.Select(l => l.Peak)).ToArray();
+            _ping.Set(d.T, d.Total, [new TimeChart.Line(d.Server, Palette.Net, "Servidor", Area: 0.2, Width: 1.5), new TimeChart.Line(d.Internet, Palette.Soft, "Internet", Dashed: true, Width: 1.25, Glow: false)],
+                0, Math.Max(50, Math.Ceiling(all.Max() / 50) * 50), null, "ms",
+                d.ServerLags.Select(l => new TimeChart.Dot(d.IndexAt(l.Start), l.Peak, Palette.Warn)), _marks);
+            ServerLagSpan? LagAt(int i) => d.ServerLags.FirstOrDefault(l => d.IndexAt(l.Start) == i);
+            _ping.Tip = i => [$"`{Fmt.Mmss(d.T[i])}`", $"Servidor `{Palette.Num(d.Server[i], 0)} ms`", $"Internet `{Palette.Num(d.Internet[i], 0)} ms`",
+                .. LagAt(i) is { } l ? new[] { $"Tirón del servidor: hasta `{Palette.Num(l.Peak, 0)} ms` (lo normal, {Palette.Num(l.Usual, 0)}) con internet a {Palette.Num(l.Internet, 0)} ms" } : []];
+            st.Children.Add(_ping);
+            var n = d.ServerLags.Count;
+            st.Children.Add(new TextBlock
+            {
+                Text = n == 0 ? "El servidor no dio tirones: cuando el ping subió, también subió el de internet (tu conexión)."
+                    : $"El servidor dio {n} {(n == 1 ? "tirón" : "tirones")} con tu internet bien: " + string.Join(", ", d.ServerLags.Take(6).Select(l => Fmt.Mmss(l.Start))) + (n > 6 ? "…" : "") + ".",
+                FontSize = 12.5, Foreground = Palette.Brush(Palette.Soft), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 6, 0, 0),
+            });
+        }
+        else if (_s.Ping is not null && Nn(d.Ping) is { Length: > 0 } pv)
+        {
+            // recorded before 2026-11-29: one ping (the server's while it answered, otherwise the internet's)
+            st.Children.Add(Sub("Ping", null));
             _ping.Set(d.T, d.Total, [new TimeChart.Line(d.Ping, Palette.Net, "Ping", Area: 0.2, Width: 1.5)], 0, Math.Max(50, Math.Ceiling(pv.Max() / 50) * 50), null, "ms",
                 d.Events.Where(e => e.Cause == "Pico de ping" && d.Ping[e.I] is not null).Select(e => new TimeChart.Dot(e.I, d.Ping[e.I]!.Value, Palette.Neg)), _marks);
             _ping.Tip = i => [$"`{Fmt.Mmss(d.T[i])}`", $"`{Palette.Num(d.Ping[i], 0)} ms`"];
             st.Children.Add(_ping);
         }
-        else st.Children.Add(Dashed("Sin ping al servidor en esta sesión: juego sin conexión o servidor no detectado."));
+        else
+        {
+            st.Children.Add(Sub("Ping", null));
+            st.Children.Add(Dashed("Sin ping al servidor en esta sesión: juego sin conexión o servidor no detectado."));
+        }
         _replay.Body.Children.Clear();
         _replay.Body.Children.Add(st);
     }
@@ -296,7 +321,8 @@ public sealed class SessionView : Page
         var t = _d.T[_pos];
         foreach (var c in new[] { _fps, _temp, _mem, _ping }) c.CursorAt = t;
         _meta.Text = $"{Fmt.Mmss(t)} · {Palette.Num(_d.Fps[_pos], 0)} FPS · GPU {Palette.Num(_d.Gpu[_pos], 0)} °C · CPU {Palette.Num(_d.Cpu[_pos], 0)} °C"
-            + (_s.Ping is not null ? $" · {Palette.Num(_d.Ping[_pos], 0)} ms" : "");
+            + (_d.SplitPing ? $" · servidor {Palette.Num(_d.Server[_pos], 0)} ms, internet {Palette.Num(_d.Internet[_pos], 0)} ms"
+               : _s.Ping is not null ? $" · {Palette.Num(_d.Ping[_pos], 0)} ms" : "");
         foreach (var (e, row, bar) in _eventRows)
         {
             var near = Math.Abs(e.I - _pos) <= 2;

@@ -16,7 +16,10 @@ public sealed partial class WidgetWindow
         var nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         events.Add(new { id = 3L, at = nowMs - 21_000, ms = 41.2, cause = "Pico de CPU", detail = "el juego tardó 41,2 ms en preparar el frame (chrome.exe usaba 33 % de un núcleo)" });
         events.Add(new { id = 2L, at = nowMs - 48_000, ms = 36.0, cause = "Pico de CPU", detail = "el juego tardó 36,0 ms en preparar el frame" });
-        var ping = new Queue<double>(Enumerable.Range(0, 60).Select(_ => 18 + r.NextDouble() * 2));
+        // the game server's ping (with a lag now and then: the server alone, the internet stays put) and the internet's
+        var ping = new Queue<double>(Enumerable.Range(0, 60).Select(i => i is > 38 and < 44 ? 120 + r.NextDouble() * 40 : 36 + r.NextDouble() * 3));
+        var inet = new Queue<double>(Enumerable.Range(0, 60).Select(_ => 11 + r.NextDouble() * 2));
+        int lagLeft = 0, lagRun = 0, lags = 1;
         var ramH = new Queue<double>(Enumerable.Range(0, 120).Select(i => 19.6 + i * 0.002));
         var rdH = new Queue<double>(Enumerable.Range(0, 120).Select(_ => r.NextDouble() < 0.1 ? 40 + r.NextDouble() * 120 : r.NextDouble() * 6));
         var wrH = new Queue<double>(Enumerable.Range(0, 120).Select(_ => r.NextDouble() * 3));
@@ -44,7 +47,13 @@ public sealed partial class WidgetWindow
             }
             if (tick++ % 10 == 0)
             {
-                ping.Dequeue(); ping.Enqueue(18 + r.NextDouble() * 2 + (r.NextDouble() < 0.05 ? 20 : 0));
+                if (lagLeft == 0 && r.NextDouble() < 0.02) lagLeft = 5;
+                var lagNow = lagLeft > 0;
+                if (lagLeft > 0) lagLeft--;
+                lagRun = lagNow ? lagRun + 1 : 0;
+                if (lagRun == 2) lags++;
+                ping.Dequeue(); ping.Enqueue(lagNow ? 120 + r.NextDouble() * 40 : 36 + r.NextDouble() * 3);
+                inet.Dequeue(); inet.Enqueue(11 + r.NextDouble() * 2 + (r.NextDouble() < 0.03 ? 9 : 0));
                 ramH.Dequeue(); ramH.Enqueue(19.8 + r.NextDouble() * 0.05);
                 if (r.NextDouble() < 0.1) { rdH.Dequeue(); rdH.Enqueue(idle ? r.NextDouble() * 2 : r.NextDouble() < 0.25 ? 60 + r.NextDouble() * 140 : r.NextDouble() * 8); wrH.Dequeue(); wrH.Enqueue(r.NextDouble() * 3); gameRead += idle ? 0 : rdH.Last() * 0.6 / 1000; }
                 if (tick % 100 == 1) gameH.Add(5.1 + r.NextDouble() * 0.05);
@@ -77,7 +86,10 @@ public sealed partial class WidgetWindow
                     history = ramH,
                 },
                 disk = new { number = 1, name = "Force MP600", kind = "NVMe", letters = "C:", forGame = !idle, read = rdH.Last(), write = wrH.Last(), busy = heat == 2 ? 92 : Math.Min(60, rdH.Last() / 3 + 1), latency = H(0.4 + rdH.Last() / 200, 6.2, 8.9), free = H(481.2, 481.2, 230), total = 1999.2, temp = H(44, 71, 81), tempWarn = 84, life = 97, written = 41.3, hours = 6210, gameRead = idle ? (double?)null : rdH.Last() * 0.6, gameReadTotal = idle ? (double?)null : gameRead, readHistory = rdH, writeHistory = wrH },
-                net = new { target = "game", targetName = "155.133.246.39", server = "155.133.246.39", serverAnswersPing = true, ping = ping.Last(), jitter = 1.4, loss = 0, gatewayPing = 1, internetPing = 17, history = ping },
+                net = new { target = "game", targetName = "203.0.113.39", server = "203.0.113.39", serverAnswersPing = true, ping = ping.Last(), jitter = 1.4, loss = 0, gatewayPing = 1, internetPing = inet.Last(), history = ping,
+                    serverPing = ping.Last(), serverJitter = 2.1, serverLoss = 0, serverUsual = 37, serverHistory = ping,
+                    internetJitter = 0.9, internetLoss = 0, internetUsual = 12, internetHistory = inet,
+                    serverLagging = lagRun >= 2, serverLags = lags, down = 0.4, up = 0.1, link = "cable" },
                 agent = new { elevated = true },
                 events = idle ? [] : events.Take(8),
                 stutters60 = idle ? 0 : stut,

@@ -68,6 +68,9 @@ public sealed class Db : IDisposable
         AddColumn("sessions", "gpu_hot", "REAL");
         AddColumn("sessions", "cpu_hot", "REAL");
         AddColumn("sessions", "net_link", "TEXT");
+        // The game server's and the internet's pings each on its own (2026-11-29), to tell the server's lag from the line's.
+        AddColumn("samples", "srv_ping", "REAL");
+        AddColumn("samples", "inet_ping", "REAL");
         Exec("""
             UPDATE sessions SET gpu_hot = COALESCE((SELECT AVG(sa.gpu_temp) FROM samples sa WHERE sa.session_id = sessions.id AND sa.gpu_load >= 90 AND sa.gpu_temp IS NOT NULL), -1),
                                 cpu_hot = COALESCE((SELECT AVG(sa.cpu_temp) FROM samples sa WHERE sa.session_id = sessions.id AND sa.gpu_load >= 90 AND sa.cpu_temp IS NOT NULL), -1)

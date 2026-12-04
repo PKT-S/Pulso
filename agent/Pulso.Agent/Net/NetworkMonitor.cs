@@ -19,6 +19,9 @@ public sealed partial class NetworkMonitor : BackgroundService
     private readonly object _lock = new();
     private readonly Queue<double?> _history = new();
     private readonly Queue<double?> _serverTries = new();
+    // each on its own, one reading a second for a minute: the server's (while one is known) and the internet's
+    private readonly Queue<double?> _serverHist = new(), _internetHist = new();
+    private int _lagRun, _lags;
     private readonly Dictionary<IPAddress, int> _udpDest = new();
     private readonly ILogger<NetworkMonitor> _log;
     private TraceEventSession? _etw;
@@ -39,7 +42,9 @@ public sealed partial class NetworkMonitor : BackgroundService
             _gamePid = pid;
             _server = null;
             _serverTries.Clear();
+            _serverHist.Clear();
             _udpDest.Clear();
+            _lagRun = 0; _lags = 0;
         }
     }
 
@@ -78,6 +83,18 @@ public sealed partial class NetworkMonitor : BackgroundService
             n.Down = _down;
             n.Up = _up;
             n.History = _history.ToArray();
+            n.InternetHistory = _internetHist.ToArray();
+            (n.InternetJitter, n.InternetLoss) = Spread(_internetHist);
+            n.InternetUsual = ServerLag.Usual(_internetHist);
+            if (_server is not null && answers)
+            {
+                n.ServerPing = _serverHist.Count > 0 ? _serverHist.Last() : null;
+                n.ServerHistory = _serverHist.ToArray();
+                (n.ServerJitter, n.ServerLoss) = Spread(_serverHist);
+                n.ServerUsual = ServerLag.Usual(_serverHist);
+            }
+            n.ServerLagging = _lagRun >= ServerLag.MinSeconds;
+            n.ServerLags = _lags;
             var ok = _history.Where(x => x.HasValue).Select(x => x!.Value).ToArray();
             n.Ping = _history.Count > 0 ? _history.Last() : null;
             n.Loss = _history.Count == 0 ? null : Math.Round(100.0 * _history.Count(x => !x.HasValue) / _history.Count, 1);
@@ -89,6 +106,34 @@ public sealed partial class NetworkMonitor : BackgroundService
             }
         }
     }
+
+    /// <summary>Jitter (the mean change from one reading to the next, ms) and loss (%) of one series.</summary>
+    private static (double? Jitter, double? Loss) Spread(Queue<double?> q)
+    {
+        if (q.Count == 0) return (null, null);
+        var ok = q.Where(x => x.HasValue).Select(x => x!.Value).ToArray();
+        double? jitter = null;
+        if (ok.Length > 1)
+        {
+            double j = 0;
+            for (var i = 1; i < ok.Length; i++) j += Math.Abs(ok[i] - ok[i - 1]);
+            jitter = Math.Round(j / (ok.Length - 1), 1);
+        }
+        return (jitter, Math.Round(100.0 * q.Count(x => !x.HasValue) / q.Count, 1));
+    }
+
+    /// <summary>The server's and the internet's last readings (null: none, or no server known).</summary>
+    public (double? Server, double? Internet) Pings
+    {
+        get
+        {
+            lock (_lock)
+                return (_server is not null && _serverHist.Count > 0 ? _serverHist.Last() : null, _internetHist.Count > 0 ? _internetHist.Last() : null);
+        }
+    }
+
+    /// <summary>The usual (median) of the last minute: the server's and the internet's.</summary>
+    public (double? Server, double? Internet) Usual { get { lock (_lock) return (ServerLag.Usual(_serverHist), ServerLag.Usual(_internetHist)); } }
 
     // A server that answered fewer than 2 of its last 10 pings is treated as "does not answer ICMP".
     private bool ServerAnswers() => _serverTries.Count < 5 || _serverTries.Count(x => x.HasValue) >= 2;
@@ -117,9 +162,15 @@ public sealed partial class NetworkMonitor : BackgroundService
                     _gatewayPing = t1.Result;
                     _internetPing = t2.Result;
                     _serverPing = t3.Result;
-                    if (server is not null) Push(_serverTries, _serverPing, 10);
+                    if (server is not null && server.Equals(_server)) { Push(_serverTries, _serverPing, 10); Push(_serverHist, _serverPing, 60); }
+                    Push(_internetHist, _internetPing, 60);
                     var shown = server is not null && ServerAnswers() ? _serverPing : _internetPing;
                     Push(_history, shown, 60);
+                    // the server lagging on its own: two seconds or more of it is one stretch (counted once)
+                    var lagging = server is not null && ServerAnswers() && ServerLag.Usual(_serverHist) is { } su && ServerLag.Usual(_internetHist) is { } iu
+                                  && ServerLag.Lagging(_serverPing, su, _internetPing, iu);
+                    _lagRun = lagging ? _lagRun + 1 : 0;
+                    if (_lagRun == ServerLag.MinSeconds) _lags++;
                 }
             }
             catch (Exception e) { _log.LogDebug(e, "network tick failed"); }
@@ -209,7 +260,7 @@ public sealed partial class NetworkMonitor : BackgroundService
         if (best is null) return;
         lock (_lock)
         {
-            if (!best.Equals(_server)) { _server = best; _serverTries.Clear(); }
+            if (!best.Equals(_server)) { _server = best; _serverTries.Clear(); _serverHist.Clear(); _lagRun = 0; }
         }
     }
 

@@ -88,10 +88,21 @@ public static class Synthetic
         double?[] Warm(double start, double max) => t.Select(sec => (double?)Math.Round(start + (max - start) * (1 - Math.Exp(-sec / 360)) + (r.NextDouble() - 0.5) * 1.2, 1)).ToArray();
         var gameBase = s.GameRamMax ?? 5;
         var gameRam = t.Select(sec => (double?)Math.Round(gameBase * (0.55 + 0.45 * (1 - Math.Exp(-sec / 240))) - 0.1 + (r.NextDouble() - 0.5) * 0.05, 2)).ToArray();
+        // the server's and the internet's pings, and two stretches where only the server lagged
+        var srv = t.Select(_ => s.Ping is { } p ? (double?)Math.Round(Math.Max(5, p + (r.NextDouble() - 0.5) * 4), 1) : null).ToArray();
+        var inet = t.Select(_ => s.Ping is not null ? (double?)Math.Round(11 + r.NextDouble() * 3, 1) : null).ToArray();
+        var lags = new List<ServerLagSpan>();
+        if (s.Ping is { } usual && t.Length > 40)
+            foreach (var at in new[] { t.Length / 3, t.Length * 3 / 4 })
+            {
+                var peak = Math.Round(usual + 90 + r.NextDouble() * 60);
+                srv[at] = Math.Round(usual + (peak - usual) * 0.35, 1); // a 10 s average holds a few seconds of it
+                lags.Add(new ServerLagSpan(t[at] + 3, t[at] + 7, peak, usual, inet[at]));
+            }
         return new SeriesData
         {
             Step = step, T = t, Fps = fps, Gpu = Warm(44, s.GpuMax ?? 60), Cpu = Warm(52, s.CpuMax ?? 70),
-            Ping = t.Select(_ => s.Ping is { } p ? (double?)Math.Round(Math.Max(5, p + (r.NextDouble() - 0.5) * 4), 1) : null).ToArray(),
+            Ping = srv, Server = srv, Internet = inet, ServerLags = lags,
             GameRam = gameRam, Ram = gameRam.Select(v => (double?)Math.Round((v ?? 0) + 11.2 + (r.NextDouble() - 0.5) * 0.2, 1)).ToArray(),
             HardFaults = t.Select(sec => (double?)(sec < 60 ? r.Next(200, 900) : r.NextDouble() < 0.02 ? r.Next(300, 900) : r.Next(0, 8))).ToArray(),
             Events = events,

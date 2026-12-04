@@ -82,7 +82,8 @@ public sealed class SessionRecorder(Db db, ILogger<SessionRecorder> log)
 
     public void Sample(double? fps, double? ft, double? low1, double? gpuTemp, double? cpuTemp, double? gpuLoad, double? gpuPower, double? ping, string? server,
                        double? gameRam = null, double? gameHf = null, double? ramUsed = null,
-                       double[]? ccdLoad = null, double? otherParked = null, int? gameCcd = null, int? cond = null, double? pcLat = null)
+                       double[]? ccdLoad = null, double? otherParked = null, int? gameCcd = null, int? cond = null, double? pcLat = null,
+                       double? serverPing = null, double? internetPing = null)
     {
         lock (_lock)
         {
@@ -96,14 +97,14 @@ public sealed class SessionRecorder(Db db, ILogger<SessionRecorder> log)
             if (pcLat is { } pl) { _pclSum += pl; _pclN++; }
             db.Exec("""
                 INSERT OR REPLACE INTO samples(session_id, t, fps, ft, low1, gpu_temp, cpu_temp, gpu_load, gpu_power, ping, game_ram, game_hf, ram_used,
-                                               ccd0_load, ccd1_load, other_parked, game_ccd, cond, pc_lat)
-                VALUES ($id, $t, $fps, $ft, $low, $gt, $ct, $gl, $gp, $ping, $gr, $hf, $ru, $c0, $c1, $op, $gc, $cond, $pcl)
+                                               ccd0_load, ccd1_load, other_parked, game_ccd, cond, pc_lat, srv_ping, inet_ping)
+                VALUES ($id, $t, $fps, $ft, $low, $gt, $ct, $gl, $gp, $ping, $gr, $hf, $ru, $c0, $c1, $op, $gc, $cond, $pcl, $sp, $ip)
                 """,
                 ("$id", _id), ("$t", t), ("$fps", R(fps)), ("$ft", R(ft)), ("$low", R(low1)), ("$gt", R(gpuTemp)), ("$ct", R(cpuTemp)),
                 ("$gl", R(gpuLoad)), ("$gp", R(gpuPower)), ("$ping", server is null ? null : R(ping)),
                 ("$gr", R(gameRam)), ("$hf", R(gameHf)), ("$ru", R(ramUsed)),
                 ("$c0", R(ccdLoad is { Length: 2 } ? ccdLoad[0] : null)), ("$c1", R(ccdLoad is { Length: 2 } ? ccdLoad[1] : null)),
-                ("$op", R(otherParked)), ("$gc", gameCcd), ("$cond", cond), ("$pcl", R(pcLat)));
+                ("$op", R(otherParked)), ("$gc", gameCcd), ("$cond", cond), ("$pcl", R(pcLat)), ("$sp", R(serverPing)), ("$ip", R(internetPing)));
             if (_chunk.Count > 0 && t - _chunkT0 >= 10) FlushChunk(t);
         }
     }

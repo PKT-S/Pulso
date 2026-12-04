@@ -36,14 +36,19 @@ public sealed class Alerts
         _lastEvent = s.LastEventId;
         while (_stutters.Count > 0 && now - _stutters.Peek() > 30) _stutters.Dequeue();
 
-        // the usual ping: the median of the last minute, one reading a second
-        if (s.Ping is { } p && now - _lastPingT >= 1) { _pings.Enqueue((now, p)); _lastPingT = now; }
+        // your connection's usual ping (the internet's, 1.1.1.1): the median of the last minute, one reading a second
+        var raw = s.Raw;
+        var net = raw.Is() ? raw.O("net") : default;
+        double? inet = net.ValueKind == System.Text.Json.JsonValueKind.Object ? net.N("internetPing") ?? s.Ping : s.Ping;
+        if (inet is { } p && now - _lastPingT >= 1) { _pings.Enqueue((now, p)); _lastPingT = now; }
         while (_pings.Count > 0 && now - _pings.Peek().T > 60) _pings.Dequeue();
         double? usual = _pings.Count >= 20 ? _pings.Select(x => x.Ping).OrderBy(x => x).ElementAt(_pings.Count / 2) : null;
 
-        var raw = s.Raw;
         double? vram = raw.Is() ? raw.O("gpu").N("vram") : null, vramTotal = raw.Is() ? raw.O("gpu").N("vramTotal") : null;
         double? loss = raw.Is() ? raw.O("net").N("loss") : null;
+        // the game server lagging while your internet is fine (the agent says so after two seconds of it)
+        bool lagging = net.ValueKind == System.Text.Json.JsonValueKind.Object && net.B("serverLagging");
+        double? srv = lagging ? net.N("serverPing") : null, srvUsual = lagging ? net.N("serverUsual") : null;
 
         return Hold("gpu", GpuTemp > 0 && s.GpuTemp >= GpuTemp, 10, now, () => new("gpu", $"GPU a {Palette.Num(s.GpuTemp, 0)} °C: cerca de su límite", Palette.Neg))
             ?? Hold("cpu", CpuTemp > 0 && s.CpuTemp >= CpuTemp, 10, now, () => new("cpu", $"CPU a {Palette.Num(s.CpuTemp, 0)} °C: cerca de su límite", Palette.Neg))
@@ -51,8 +56,10 @@ public sealed class Alerts
                 () => new("ram", $"RAM al {Palette.Num(s.RamUsed / s.RamTotal * 100, 0)} %: el juego puede empezar a leer de disco", Palette.Warn))
             ?? Hold("vram", vram is { } v && vramTotal is > 0 && v / vramTotal.Value >= 0.95, 10, now,
                 () => new("vram", $"VRAM al {Palette.Num(vram / vramTotal * 100, 0)} %: puede bajar el rendimiento", Palette.Warn))
-            ?? Hold("ping", usual is { } us && s.Ping is { } pg && pg >= Math.Max(us * 2, us + 40), 3, now,
-                () => new("ping", $"Ping disparado: {Palette.Num(s.Ping, 0)} ms (lo normal, {Palette.Num(usual, 0)})", Palette.Warn))
+            ?? Hold("server", lagging, 0, now, () => new("server",
+                $"El servidor va a tirones: {Palette.Num(srv, 0)} ms (lo normal, {Palette.Num(srvUsual, 0)}). Tu internet va bien ({Palette.Num(inet, 0)} ms)", Palette.Warn))
+            ?? Hold("ping", usual is { } us && inet is { } pg && pg >= Math.Max(us * 2, us + 40), 3, now,
+                () => new("ping", $"Tu conexión va lenta: {Palette.Num(inet, 0)} ms a internet (lo normal, {Palette.Num(usual, 0)})", Palette.Warn))
             ?? Hold("loss", loss >= 2, 5, now, () => new("loss", $"Se pierden paquetes: {Palette.Num(loss, 0)} %", Palette.Warn))
             ?? Hold("streak", _stutters.Count >= 6, 0, now, () => new("streak", $"Racha de tirones: {_stutters.Count} en 30 s", Palette.Neg))
             // Windows composing the game (something over it): more stutters until it has the screen to itself again.

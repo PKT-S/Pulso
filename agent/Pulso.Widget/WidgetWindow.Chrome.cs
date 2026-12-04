@@ -127,7 +127,7 @@ public sealed partial class WidgetWindow
         alerts.Items.Add(Limit("Temperatura de la GPU", Settings.GpuPresets, () => _set.AlertGpuTemp, v => _set.AlertGpuTemp = v));
         alerts.Items.Add(Limit("Temperatura de la CPU", Settings.CpuPresets, () => _set.AlertCpuTemp, v => _set.AlertCpuTemp = v));
         alerts.Items.Add(new Separator());
-        foreach (var (k, label) in new[] { ("ram", "RAM casi llena"), ("vram", "VRAM casi llena"), ("ping", "Ping disparado"), ("loss", "Pérdida de paquetes"),
+        foreach (var (k, label) in new[] { ("ram", "RAM casi llena"), ("vram", "VRAM casi llena"), ("server", "Tirones del servidor"), ("ping", "Tu conexión, lenta"), ("loss", "Pérdida de paquetes"),
                                            ("streak", "Racha de tirones"), ("composed", "Windows componiendo el juego") })
         {
             var kind = k;

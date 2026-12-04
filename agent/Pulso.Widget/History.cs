@@ -107,11 +107,21 @@ public sealed class SeriesData
     public double?[] Ccd1 { get; init; } = [];
     public double?[] OtherParked { get; init; } = [];
     public double?[] GameCcd { get; init; } = [];
+    /// <summary>The game server's and the internet's pings each on its own (empty before 2026-11-29), and the server's
+    /// lags with the internet fine, found second by second by the agent.</summary>
+    public double?[] Server { get; init; } = [];
+    public double?[] Internet { get; init; } = [];
+    public List<ServerLagSpan> ServerLags { get; init; } = [];
+    public bool SplitPing => Server.Any(v => v is not null) && Internet.Any(v => v is not null);
     public List<StutterEvent> Events { get; init; } = [];
     public int N => T.Length;
     public double Total => T.Length == 0 ? 0 : T[^1];
     public int IndexAt(double seconds) => N == 0 ? 0 : Math.Clamp((int)Math.Round(seconds / Step), 0, N - 1);
 }
+
+/// <summary>A stretch of the server lagging while the internet was fine: when (s), its worst ping, the server's usual,
+/// the internet's at that moment.</summary>
+public sealed record ServerLagSpan(double Start, double End, double Peak, double Usual, double? Internet);
 
 /// <summary>A game as the history knows it: its name, initials and its colour (by order of first appearance, as on the dashboard).</summary>
 public sealed record GameInfo(string Id, string Name, string Short, Color Color, bool HasIcon = false);
@@ -253,6 +263,8 @@ public static class History
                 {
                     Step = step, T = t, Fps = Col("fps"), Gpu = Col("gpu"), Cpu = Col("cpu"), Ping = Col("ping"), GameRam = Col("gameRam"), Ram = Col("ram"),
                     HardFaults = Col("hardFaults"), Ccd0 = Col("ccd0"), Ccd1 = Col("ccd1"), OtherParked = Col("otherParked"), GameCcd = Col("gameCcd"), Events = events,
+                    Server = Col("server"), Internet = Col("internet"),
+                    ServerLags = r.A("serverLags").Select(e => new ServerLagSpan(e.N("start") ?? 0, e.N("end") ?? 0, e.N("peak") ?? 0, e.N("usual") ?? 0, e.N("internet"))).ToList(),
                 };
             }
             if (d is null || d.N == 0) return null;

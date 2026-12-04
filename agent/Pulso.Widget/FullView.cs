@@ -58,13 +58,11 @@ public sealed class FullView : Grid
     private bool _eventsSeeded;
 
     // net
-    private readonly TextBlock _pingLabel = Ui.Text(13, Palette.Muted);
-    private readonly Val _ping = new(0, 34, "ms", 17) { FontWeight = FontWeights.Bold, LineHeight = 40, LineStackingStrategy = LineStackingStrategy.BlockLineHeight };
-    private readonly TextBlock _pingWord = Ui.Text(13, Palette.Muted, Palette.SansSemi);
-    private readonly SignalBars _bars = new() { Margin = new Thickness(12, 0, 0, 0) };
-    private readonly Fig _router = new("Router", "ms", false), _inet = new("Internet", "ms", false), _jitter = new("Jitter", "ms", false, 1), _loss = new("Pérdida", "%", false, 1);
+    // the game server and the internet side by side, built alike: when only the server's line jumps, it is the server
+    private readonly PingSide _srvSide = new("Servidor", dashed: false), _inetSide = new("Internet", dashed: true);
+    private readonly Fig _router = new("Router", "ms", false), _down = new("Bajada", "Mb/s", false, 1), _up = new("Subida", "Mb/s", false, 1);
     private readonly TextBlock _netNote = Ui.Text(12, Palette.Muted);
-    private readonly LineChart _pingChart = new() { Tone = Palette.Net, Threshold = 80, WindowS = 60, YFloor = 40, Unit = "ms" };
+    private readonly LineChart _pingChart = new() { Tone = Palette.Net, SecondTone = Palette.Soft, Threshold = 80, WindowS = 60, YFloor = 40, Unit = "ms" };
 
     // gpu
     private readonly Gauge _gpuTemp = new("Temperatura", "°C", 100, Palette.Gpu, 80, 87);
@@ -154,7 +152,7 @@ public sealed class FullView : Grid
         return Palette.Frozen(g);
     }
 
-    private static Grid Halo(UIElement content, Color c, double a)
+    internal static Grid Halo(UIElement content, Color c, double a)
     {
         var halo = new RadialGradientBrush { RadiusX = 0.5, RadiusY = 0.5 };
         halo.GradientStops.Add(new GradientStop(Palette.A(c, a), 0));
@@ -295,16 +293,12 @@ public sealed class FullView : Grid
 
     private void BuildNet()
     {
-        var left = new StackPanel();
-        left.Children.Add(_pingLabel);
-        left.Children.Add(Halo(_ping, Palette.Net, 0.18));
-        _ping.NumberRun.FontFamily = Palette.Mono;
-        var right = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(0, 0, 0, 8) };
-        right.Children.Add(_pingWord); right.Children.Add(_bars);
-        var hero = Pair(left, right);
+        var hero = new UniformGrid { Rows = 1, Columns = 2 };
+        _srvSide.Margin = new Thickness(0, 0, 12, 0);
+        hero.Children.Add(_srvSide); hero.Children.Add(_inetSide);
 
-        var figs = new UniformGrid { Rows = 1, Columns = 4, Margin = new Thickness(0, 8, 0, 0) };
-        foreach (var f in new[] { _router, _inet, _jitter, _loss }) { f.Web(true); f.Margin = new Thickness(0, 0, 8, 0); figs.Children.Add(f); }
+        var figs = new UniformGrid { Rows = 1, Columns = 3, Margin = new Thickness(0, 10, 0, 0) };
+        foreach (var f in new[] { _router, _down, _up }) { f.Web(true); f.Margin = new Thickness(0, 0, 8, 0); figs.Children.Add(f); }
         _netNote.Margin = new Thickness(0, 6, 0, 0);
         var top = new StackPanel();
         top.Children.Add(hero); top.Children.Add(figs); top.Children.Add(_netNote);
@@ -508,20 +502,25 @@ public sealed class FullView : Grid
         UpdateEvents(events, now, hasGame);
 
         // ---- net
-        var target = net.S("target") == "game" ? "game" : "internet";
-        _net.Meta = target == "game" ? $"servidor {net.S("targetName")}" : net.S("targetName") ?? "";
-        _pingLabel.Text = target == "game" ? "Ping al servidor" : "Ping a internet";
-        var ping = net.N("ping");
-        _ping.Set(ping);
-        var q = ping is null ? 0 : ping < 30 ? 4 : ping < 60 ? 3 : ping < 100 ? 2 : 1;
-        var (word, qc) = q switch { 4 => ("Excelente", Palette.Pos), 3 => ("Bueno", Palette.Net), 2 => ("Alto", Palette.Warn), 1 => ("Muy alto", Palette.Neg), _ => ("—", Palette.Muted) };
-        _pingWord.Text = word; _pingWord.Foreground = Palette.Brush(qc);
-        _bars.Set(q, qc);
-        _router.Set(net.N("gatewayPing")); _inet.Set(net.N("internetPing")); _jitter.Set(net.N("jitter")); _loss.Set(net.N("loss"));
-        var quiet = server is not null && !net.B("serverAnswersPing") && net.O("serverAnswersPing").ValueKind == JsonValueKind.False;
-        _netNote.Text = quiet ? $"El servidor ({server}) no responde a ping: se muestra 1.1.1.1" : "";
-        _netNote.Visibility = quiet ? Visibility.Visible : Visibility.Collapsed;
-        _pingChart.SetSeries(net.Nums("history"));
+        var quiet = server is not null && net.O("serverAnswersPing").ValueKind == JsonValueKind.False;
+        var srvHist = net.Nums("serverHistory");
+        var withServer = server is not null && !quiet && srvHist.Length > 0;
+        _net.Meta = server is not null ? $"servidor {server}" : "internet 1.1.1.1";
+        _srvSide.Set(withServer ? net.N("serverPing") : null, net.N("serverJitter"), net.N("serverLoss"),
+            server is null ? (hasGame ? "buscando el servidor del juego…" : "con un juego abierto") : quiet ? "no responde al ping" : null);
+        _inetSide.Set(net.N("internetPing") ?? net.N("ping"), net.N("internetJitter"), net.N("internetLoss"), null);
+        _inetSide.Dashed = withServer; // the dashed line in the chart is internet's only while the server's is drawn too
+        _router.Set(net.N("gatewayPing")); _down.Set(net.N("down")); _up.Set(net.N("up"));
+        var lags = (int)(net.N("serverLags") ?? 0);
+        var (note, tone) = quiet ? ($"El servidor ({server}) no responde al ping: solo se mide internet", Palette.Muted)
+            : net.B("serverLagging") ? ("El servidor va a tirones ahora mismo; tu internet va bien", Palette.Warn)
+            : lags > 0 ? ($"El servidor ha dado {lags} {(lags == 1 ? "tirón" : "tirones")} en esta partida (con tu internet bien)", Palette.Muted)
+            : ("", Palette.Muted);
+        _netNote.Text = note; _netNote.Foreground = Palette.Brush(tone);
+        _netNote.Visibility = note.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        var inetHist = net.Nums("internetHistory");
+        if (inetHist.Length == 0) inetHist = net.Nums("history");
+        if (withServer) _pingChart.SetSeries(srvHist, inetHist); else _pingChart.SetSeries(inetHist);
 
         // ---- gpu
         var gpu = r.O("gpu");
@@ -889,5 +888,43 @@ public sealed class EventRow : Grid
         _in.Jump(0); _in.To(1);
         _bg.BeginAnimation(SolidColorBrush.ColorProperty, Motion.Rate(new System.Windows.Media.Animation.ColorAnimation(
             Color.FromArgb(56, 255, 93, 122), Color.FromArgb(0, 255, 93, 122), TimeSpan.FromSeconds(1.8))));
+    }
+}
+
+/// <summary>One side of the network card (the game server or the internet): what it is, with the look of its line
+/// in the chart; the ping, with bars and a word for it; jitter and loss, or why there is no ping.</summary>
+public sealed class PingSide : StackPanel
+{
+    private readonly System.Windows.Shapes.Line _swatch = new() { X1 = 0, Y1 = 5, X2 = 16, Y2 = 5, Width = 16, Height = 10, StrokeThickness = 2, Margin = new Thickness(0, 0, 7, 0), VerticalAlignment = VerticalAlignment.Center };
+    private readonly Val _ping = new(0, 34, "ms", 17) { FontWeight = FontWeights.Bold, LineHeight = 40, LineStackingStrategy = LineStackingStrategy.BlockLineHeight };
+    private readonly SignalBars _bars = new() { Margin = new Thickness(10, 0, 0, 8) };
+    private readonly TextBlock _sub = Ui.Text(12, Palette.Muted);
+    private readonly Run _word = new() { FontFamily = Palette.SansSemi }, _rest = new();
+
+    public PingSide(string name, bool dashed)
+    {
+        _swatch.Stroke = Palette.Brush(dashed ? Palette.Soft : Palette.Net);
+        Dashed = dashed;
+        var head = new StackPanel { Orientation = Orientation.Horizontal };
+        head.Children.Add(_swatch); head.Children.Add(Ui.Text(13, Palette.Muted, null, name));
+        _ping.NumberRun.FontFamily = Palette.Mono;
+        var row = new StackPanel { Orientation = Orientation.Horizontal };
+        row.Children.Add(FullView.Halo(_ping, Palette.Net, 0.14)); row.Children.Add(_bars);
+        _sub.TextTrimming = TextTrimming.CharacterEllipsis;
+        _sub.Inlines.Add(_word); _sub.Inlines.Add(_rest);
+        Children.Add(head); Children.Add(row); Children.Add(_sub);
+    }
+
+    /// <summary>Drawn as the chart draws it: solid, or dashed for the line beside the main one.</summary>
+    public bool Dashed { set => _swatch.StrokeDashArray = value ? [1.5, 1.25] : null; }
+
+    public void Set(double? ping, double? jitter, double? loss, string? why)
+    {
+        _ping.Set(ping);
+        var q = ping is null ? 0 : ping < 30 ? 4 : ping < 60 ? 3 : ping < 100 ? 2 : 1;
+        var (word, qc) = q switch { 4 => ("Excelente", Palette.Pos), 3 => ("Bueno", Palette.Net), 2 => ("Alto", Palette.Warn), 1 => ("Muy alto", Palette.Neg), _ => ("", Palette.Muted) };
+        _bars.Set(q, qc);
+        _word.Text = word; _word.Foreground = Palette.Brush(qc);
+        _rest.Text = why ?? (ping is null ? "" : $" · jitter {Palette.Num(jitter, 1)} ms · {Palette.Num(loss ?? 0, 0)} % perdido");
     }
 }

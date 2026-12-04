@@ -97,21 +97,27 @@ public sealed class SettingsView : Page
         secs.Changed += v => { set.AlertSeconds = v; host.SavePrefs(); };
         body.Children.Add(Row("Cuánto se queda", "Tiempo en pantalla de cada aviso; un clic lo cierra antes.", secs));
         var kinds = new UniformGrid { Columns = 2, Margin = new Thickness(0, 4, 0, 0) };
-        foreach (var (k, label) in new[] { ("ram", "RAM casi llena"), ("vram", "VRAM casi llena"), ("ping", "Ping disparado"), ("loss", "Pérdida de paquetes"),
-                                           ("streak", "Racha de tirones"), ("composed", "Windows componiendo el juego") })
+        // in pairs (the last one, seventh, across both columns)
+        var kindsAll = new[] { ("ram", "RAM casi llena"), ("vram", "VRAM casi llena"), ("server", "Tirones del servidor"), ("ping", "Tu conexión, lenta"),
+                               ("loss", "Pérdida de paquetes"), ("streak", "Racha de tirones"), ("composed", "Windows componiendo el juego") };
+        var kindsLast = new UniformGrid { Columns = 1 };
+        foreach (var (k, label) in kindsAll)
         {
+            var into = kinds.Children.Count < kindsAll.Length - 1 ? kinds : kindsLast;
             var kind = k;
             var t = new Toggle(!set.AlertsOff.Contains(kind));
             t.Changed += on => { set.AlertsOff.Remove(kind); if (!on) set.AlertsOff.Add(kind); host.SavePrefs(); };
-            var cell = new DockPanel { MinHeight = 40, Margin = new Thickness(kinds.Children.Count % 2 == 0 ? 0 : 12, 0, kinds.Children.Count % 2 == 0 ? 12 : 0, 0) };
+            var left = into == kindsLast || kinds.Children.Count % 2 == 0;
+            var cell = new DockPanel { MinHeight = 40, Margin = new Thickness(left ? 0 : 12, 0, left && into == kinds ? 12 : 0, 0) };
             DockPanel.SetDock(t, Dock.Right); cell.Children.Add(t);
             cell.Children.Add(new TextBlock { Text = label, FontSize = 13, Foreground = Palette.Brush(Palette.Soft), VerticalAlignment = VerticalAlignment.Center, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 10, 0) });
-            kinds.Children.Add(cell);
+            into.Children.Add(cell);
         }
         var kindsRow = new StackPanel();
         kindsRow.Children.Add(Ui.Rule());
         kindsRow.Children.Add(Title("Qué avisa"));
         kindsRow.Children.Add(kinds);
+        kindsRow.Children.Add(kindsLast);
         body.Children.Add(kindsRow);
         alerts.Children.Add(body);
         Dim();

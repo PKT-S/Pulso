@@ -195,6 +195,21 @@ public sealed class NetInfo
     public double? Loss { get; set; }
     public double? GatewayPing { get; set; }
     public double? InternetPing { get; set; }
+    /// <summary>Each on its own (the shown ones above mix them): the game server's, while it is known and answers
+    /// ping, and the internet's (1.1.1.1). Last reading, jitter, loss, usual (median), a minute of history.</summary>
+    public double? ServerPing { get; set; }
+    public double? ServerJitter { get; set; }
+    public double? ServerLoss { get; set; }
+    public double? ServerUsual { get; set; }
+    public double?[] ServerHistory { get; set; } = [];
+    public double? InternetJitter { get; set; }
+    public double? InternetLoss { get; set; }
+    public double? InternetUsual { get; set; }
+    public double?[] InternetHistory { get; set; } = [];
+    /// <summary>The server is lagging right now while the internet is fine (<see cref="Net.ServerLag"/>), and how many
+    /// times it has in this game.</summary>
+    public bool ServerLagging { get; set; }
+    public int ServerLags { get; set; }
     /// <summary>"cable", "wifi" or null.</summary>
     public string? Link { get; set; }
     public double? Down { get; set; }
@@ -279,6 +294,11 @@ public sealed class SessionSeriesDto
     public List<double?> Ccd1 { get; set; } = [];
     public List<double?> OtherParked { get; set; } = [];
     public List<double?> GameCcd { get; set; } = [];
+    /// <summary>The game server's and the internet's pings each on its own, per bucket, and the server's lags found
+    /// second by second (<see cref="Net.ServerLag"/>). Empty for sessions recorded before 2026-11-29.</summary>
+    public List<double?> Server { get; set; } = [];
+    public List<double?> Internet { get; set; } = [];
+    public List<Net.ServerLag.Episode> ServerLags { get; set; } = [];
     public List<SeriesEvent> Events { get; set; } = [];
 }
 
