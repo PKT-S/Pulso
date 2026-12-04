@@ -30,26 +30,8 @@ Set-Content "$stage\dist\release.txt" -Encoding ascii -Value @(
     "commit=$commit"
     "built=$((Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ'))"
 )
-# One double click from the top of the ZIP. Like the .cmd files in scripts\: UTF-8 without BOM (cmd.exe would read a
-# BOM as part of the first command) and CRLF, and a clear message when opened from inside the ZIP.
-$cmd = @(
-    '@echo off'
-    'chcp 65001 >nul'
-    'rem Installs this prebuilt Pulso (scripts\install.cmd): no .NET SDK, no compiling.'
-    'if not exist "%~dp0scripts\install.cmd" ('
-    '  echo.'
-    '  echo   Pulso no está descomprimido.'
-    '  echo.'
-    '  echo   Has abierto este archivo desde dentro del ZIP. Primero descomprímelo:'
-    '  echo   clic derecho en el ZIP ^> «Extraer todo...», y después abre «Instalar Pulso.cmd»'
-    '  echo   desde la carpeta descomprimida.'
-    '  echo.'
-    '  pause'
-    '  exit /b 1'
-    ')'
-    'call "%~dp0scripts\install.cmd"'
-)
-[IO.File]::WriteAllText("$stage\Instalar Pulso.cmd", ($cmd -join "`r`n") + "`r`n", (New-Object Text.UTF8Encoding $false))
+# One double click from the top of the ZIP (scripts\release\Instalar Pulso.cmd: UTF-8 without BOM and CRLF).
+Copy-Item (Join-Path $root 'scripts\release\Instalar Pulso.cmd') $stage
 
 $zip = Join-Path $root "dist\Pulso-$Version-win-x64.zip"
 $latest = Join-Path $root 'dist\Pulso-win-x64.zip'

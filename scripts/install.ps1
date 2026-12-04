@@ -43,9 +43,18 @@ function Find-Dotnet {
     return $null
 }
 function Test-Sdk10([string]$dotnet) { $dotnet -and ((& $dotnet --list-sdks 2>$null) -match '^10\.') }
-# What a release runs on: the agent needs ASP.NET Core 10, the widget the Windows Desktop runtime 10.
-function Test-Runtime10([string]$dotnet) {
-    if (-not $dotnet) { return $false }
+# The dotnet.exe Pulso is opened with (the Start-menu shortcut, start-pulso.ps1): the x64 one in Program Files, since
+# Pulso and its native dependencies are x64 only. On Windows on ARM the x64 .NET installs into dotnet\x64.
+function Get-LaunchDotnet {
+    $arm = [Runtime.InteropServices.RuntimeInformation]::OSArchitecture -eq [Runtime.InteropServices.Architecture]::Arm64
+    if ($arm) { return Join-Path $env:ProgramFiles 'dotnet\x64\dotnet.exe' }
+    return Join-Path $env:ProgramFiles 'dotnet\dotnet.exe'
+}
+# What Pulso runs on, checked on that same dotnet.exe (not the first one on the PATH, which may be another install):
+# the agent needs ASP.NET Core 10, the widget the Windows Desktop runtime 10.
+function Test-Runtime10 {
+    $dotnet = Get-LaunchDotnet
+    if (-not (Test-Path $dotnet)) { return $false }
     $runtimes = & $dotnet --list-runtimes 2>$null
     return [bool](($runtimes -match '^Microsoft\.WindowsDesktop\.App 10\.') -and ($runtimes -match '^Microsoft\.AspNetCore\.App 10\.'))
 }
@@ -65,7 +74,8 @@ function Install-Copy {
     # console hidden and dotnet.exe runs Pulso.Widget.dll. Smart App Control judges an unsigned exe by cloud reputation,
     # and one that only runs on this PC can be blocked any day (it blocked Pulso.Widget.exe on 2026-11-30); the hosts
     # are signed and the DLL is still judged on its own. The agent stays Pulso.Agent.exe, which the widget checks for.
-    $dotnet = Join-Path $env:ProgramFiles 'dotnet\dotnet.exe'
+    $dotnet = Get-LaunchDotnet
+    if (-not (Test-Path $dotnet)) { throw "No está ${dotnet}: instala .NET 10 (x64) y vuelve a abrir install.cmd" }
     $conhost = Join-Path $env:SystemRoot 'System32\conhost.exe'
     foreach ($h in $dotnet, $conhost) {
         $sig = Get-AuthenticodeSignature $h
@@ -120,8 +130,17 @@ Write-Host 'Instalando Pulso' -ForegroundColor Cyan
 # Run as administrator from the start (right click > Run as administrator): compiling as administrator would write
 # administrator-owned files into the user's folder, so this only installs a build that is already compiled and tested.
 if ($admin) {
+    if ($release -and -not (Test-BuildFresh)) {
+        Write-Host 'Faltan archivos en esta copia de Pulso. Vuelve a descargar el ZIP y descomprímelo entero.' -ForegroundColor Red
+        exit 1
+    }
     if (-not (Test-BuildFresh)) {
         Write-Host 'Abre install.cmd con doble clic normal, sin «Ejecutar como administrador»: Pulso se compila con tu usuario y solo pide permiso de administrador para copiarse.' -ForegroundColor Yellow
+        exit 1
+    }
+    # This window does not install .NET: without the .NET 10 runtimes Pulso would be installed but would not open.
+    if (-not (Test-Runtime10)) {
+        Write-Host 'Faltan los runtimes de .NET 10 (x64) con los que se abre Pulso. Abre «Instalar Pulso.cmd» (o install.cmd) con doble clic normal, sin «Ejecutar como administrador»: te ofrecerá instalarlos.' -ForegroundColor Yellow
         exit 1
     }
     Step 'Instalando en Program Files…'
@@ -135,13 +154,14 @@ else {
         $need = 'Pulso necesita .NET 10 de Microsoft (gratuito) para funcionar: .NET Desktop Runtime y ASP.NET Core Runtime.'
         $packages = 'Microsoft.DotNet.DesktopRuntime.10', 'Microsoft.DotNet.AspNetCore.10'
         $manual = 'el «.NET Desktop Runtime» y el «ASP.NET Core Runtime» para Windows x64'
-        $hasDotnet = { param($d) Test-Runtime10 $d }
+        $hasDotnet = { param($d) Test-Runtime10 }
     }
     else {
         $need = 'Pulso necesita .NET 10 de Microsoft (gratuito) para compilarse y funcionar.'
         $packages = @('Microsoft.DotNet.SDK.10')
         $manual = 'el «SDK» para Windows x64'
-        $hasDotnet = { param($d) Test-Sdk10 $d }
+        # The SDK compiles it; the runtimes of the dotnet.exe it is opened with run it (the SDK installs both).
+        $hasDotnet = { param($d) (Test-Sdk10 $d) -and (Test-Runtime10) }
     }
     $dotnet = Find-Dotnet
     if (-not (& $hasDotnet $dotnet)) {
@@ -151,10 +171,11 @@ else {
             exit 1
         }
         if (Get-Command winget -ErrorAction SilentlyContinue) {
-            # Microsoft's own packages (signed by Microsoft); Windows asks for permission to install them.
+            # Microsoft's own packages (signed by Microsoft); Windows asks for permission to install them. Always x64,
+            # like Pulso: winget would otherwise pick the machine's architecture (arm64 on Windows on ARM).
             Write-Host 'Instalando .NET 10 (unos minutos; Windows pedirá permiso)…'
             foreach ($id in $packages) {
-                winget install --id $id --exact --source winget --accept-package-agreements --accept-source-agreements --disable-interactivity
+                winget install --id $id --exact --architecture x64 --source winget --accept-package-agreements --accept-source-agreements --disable-interactivity
             }
         }
         else {

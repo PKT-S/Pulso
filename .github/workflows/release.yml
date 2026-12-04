@@ -1,6 +1,10 @@
 # Builds Pulso, runs its tests and publishes a ZIP that only has to be downloaded and installed (no .NET SDK, no
-# compiling), on every tag v* (git tag v1.2.3 && git push origin v1.2.3). A tag with a hyphen (v1.2.3-beta) makes a
-# pre-release. Run by hand (Actions > Release > Run workflow) it builds the ZIP as an artifact and publishes nothing.
+# compiling), on every tag v* pushed (git tag v1.2.3 && git push origin v1.2.3). Only vX.Y.Z is a normal release; any
+# other tag (v1.2.3-beta, v1.3.0.rc1) is a pre-release, and the newest vX.Y.Z stays "latest".
+# Run by hand (Actions > Release > Run workflow), on a branch or a tag, it only builds the ZIP as an artifact.
+#
+# Two jobs: "build" restores, compiles and tests (third-party code) with a read-only token; "publish" only takes the
+# ZIP it uploaded and creates the release, with write access, and does not run any of that code.
 name: Release
 
 on:
@@ -19,10 +23,12 @@ jobs:
   build:
     runs-on: windows-latest
     permissions:
-      contents: write   # only to create the release
+      contents: read
     env:
       DOTNET_CLI_TELEMETRY_OPTOUT: '1'
       DOTNET_NOLOGO: '1'
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     steps:
       # Actions pinned to a commit, like the NuGet packages are pinned to exact versions.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -34,42 +40,80 @@ jobs:
           dotnet-version: '10.0.x'
 
       # The same build users run: PresentMon downloaded and checked (SHA-256), publish, and the tests against the
-      # published files. A failing test stops here, before anything is published.
+      # published files. A failing test stops here, before anything is published. In CI (CI=true) tests that
+      # Smart App Control did not let run count as a failure (scripts/test.ps1).
       - name: Compilar y pasar las pruebas
         shell: powershell
         run: ./scripts/build.ps1
 
+      # The tag name only ever reaches scripts through environment variables, never pasted into a script.
       - name: Versión
         id: version
         shell: pwsh
         run: |
-          $v = if ($env:GITHUB_REF_TYPE -eq 'tag') { $env:GITHUB_REF_NAME } else { 'v0.0.0-dev.' + $env:GITHUB_SHA.Substring(0, 7) }
+          $tag = $env:GITHUB_EVENT_NAME -eq 'push' -and $env:GITHUB_REF_TYPE -eq 'tag'
+          $v = if ($tag) { $env:GITHUB_REF_NAME } else { 'v0.0.0-dev.' + $env:GITHUB_SHA.Substring(0, 7) }
+          if ($v -notmatch '^v\d+\.\d+\.\d+([-.][0-9A-Za-z.-]+)?$') { throw "Etiqueta no válida: $v" }
           "version=$v" >> $env:GITHUB_OUTPUT
 
       - name: Empaquetar
         shell: powershell
-        run: ./scripts/package-release.ps1 -Version '${{ steps.version.outputs.version }}'
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: ./scripts/package-release.ps1 -Version $env:VERSION
 
-      - name: Guardar el ZIP (ejecución manual)
-        if: github.ref_type != 'tag'
+      - name: Guardar el ZIP
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: Pulso-${{ steps.version.outputs.version }}-win-x64
           path: |
-            dist/*.zip
+            dist/Pulso-v*-win-x64.zip
             dist/SHA256SUMS.txt
+          if-no-files-found: error
           retention-days: 7
+
+  publish:
+    needs: build
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write      # create the release
+      id-token: write      # sign the build provenance
+      attestations: write  # store it
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: Pulso-${{ needs.build.outputs.version }}-win-x64
+          path: dist
+
+      # The same file under a fixed name, for .../releases/latest/download/Pulso-win-x64.zip (SHA256SUMS.txt lists both).
+      - name: Copia con nombre fijo
+        shell: pwsh
+        env:
+          VERSION: ${{ needs.build.outputs.version }}
+        run: Copy-Item "dist/Pulso-$env:VERSION-win-x64.zip" dist/Pulso-win-x64.zip
+
+      # Proof that the ZIP came out of this workflow: gh attestation verify Pulso-win-x64.zip --repo <owner>/<repo>
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/*.zip
 
       # gh comes with GitHub's runners: no third-party action gets the token.
       - name: Publicar la release
-        if: github.ref_type == 'tag'
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.ref_name }}
+          TAG: ${{ needs.build.outputs.version }}
         run: |
-          $assets = @(Get-ChildItem dist/*.zip | ForEach-Object FullName) + (Resolve-Path dist/SHA256SUMS.txt).Path
           $flags = @('--title', "Pulso $env:TAG", '--generate-notes', '--verify-tag')
-          if ($env:TAG -match '-') { $flags += '--prerelease' } else { $flags += '--latest' }
+          if ($env:TAG -notmatch '^v\d+\.\d+\.\d+$') { $flags += '--prerelease' }
+          else {
+            # "latest" only moves forward: a patch to an older line (v1.0.1 after v2.0.0) does not take it.
+            $stable = gh release list --repo $env:GITHUB_REPOSITORY --exclude-pre-releases --exclude-drafts --limit 200 --json tagName --jq '.[].tagName'
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $newer = @($stable | Where-Object { $_ -match '^v\d+\.\d+\.\d+$' -and [version]$_.Substring(1) -gt [version]$env:TAG.Substring(1) })
+            $flags += if ($newer.Count) { '--latest=false' } else { '--latest' }
+          }
+          $assets = @(Get-ChildItem dist/*.zip | ForEach-Object FullName) + (Resolve-Path dist/SHA256SUMS.txt).Path
           gh release create $env:TAG @assets @flags --repo $env:GITHUB_REPOSITORY
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
