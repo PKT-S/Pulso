@@ -1,4 +1,4 @@
-﻿﻿# Installs (or updates) Pulso with one double click on install.cmd:
+﻿# Installs (or updates) Pulso with one double click on install.cmd:
 #   1. .NET 10: if the SDK is missing, offers to install it (winget, Microsoft's own signed package).
 #   2. Compiles Pulso and runs its tests, as the normal user, when there is no tested build newer than the source.
 #   3. Asks for administrator only to copy it to Program Files, the only place it is allowed to run as administrator:
