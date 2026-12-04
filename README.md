@@ -17,7 +17,7 @@ scripts/            build, instalación, arranque y autoarranque
 
 1. **Descomprime el ZIP** donde quieras (clic derecho › *Extraer todo…*). No lo abras desde dentro del ZIP: Windows
    solo saca el archivo que pulsas y faltarían los demás.
-2. **Doble clic en `Instalar Pulso.cmd`.** Viene ya compilado y con sus pruebas pasadas en GitHub Actions: no hace
+2. **Doble clic en `Instalar Pulso.cmd`.** Viene ya compilado y con sus pruebas pasadas antes de publicarse: no hace
    falta el SDK de .NET ni compilar nada.
    - Si faltan **.NET Desktop Runtime 10** y **ASP.NET Core Runtime 10** (unos 100 MB), pregunta si los instala con
      `winget` (paquetes oficiales de Microsoft; Windows pide permiso).
@@ -45,6 +45,13 @@ Cada versión la compila GitHub Actions a partir de una etiqueta (`.github/workf
 descarga los mismos archivos. Para publicar una, un mantenedor ejecuta `git tag v1.0.0` y `git push origin v1.0.0`.
 Solo `vX.Y.Z` sale como versión normal; cualquier otra (`v1.0.0-beta`, `v1.3.0.rc1`) sale como *pre-release*, y el
 enlace de descarga directa sigue dando la `vX.Y.Z` más alta.
+
+**Sin GitHub Actions** (si no está disponible), la misma release se hace desde un PC con el SDK de .NET 10:
+`git tag v1.0.0`, `git push origin v1.0.0`, `git checkout v1.0.0` y luego
+`powershell -ExecutionPolicy Bypass -File scripts\release-local.ps1 -Version v1.0.0`. Compila, pasa las pruebas,
+deja el ZIP y `SHA256SUMS.txt` en `dist\` y explica cómo subirlos en *Releases › Draft a new release*; con
+`-Publish` crea la release directamente con la API de GitHub (sin GitHub CLI, con el inicio de sesión de `git push`).
+Una release hecha así no lleva atestación de origen: esa solo la puede firmar GitHub Actions.
 
 ## Cómo funciona
 
