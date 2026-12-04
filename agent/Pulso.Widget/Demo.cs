@@ -90,7 +90,7 @@ public sealed partial class WidgetWindow
                     serverPing = ping.Last(), serverJitter = 2.1, serverLoss = 0, serverUsual = 37, serverHistory = ping,
                     internetJitter = 0.9, internetLoss = 0, internetUsual = 12, internetHistory = inet,
                     serverLagging = lagRun >= 2, serverLags = lags, down = 0.4, up = 0.1, link = "cable" },
-                agent = new { elevated = true },
+                agent = new { elevated = true, pawnIo = true },
                 events = idle ? [] : events.Take(8),
                 stutters60 = idle ? 0 : stut,
             };
