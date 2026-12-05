@@ -31,10 +31,14 @@ public sealed partial class LiveService : BackgroundService
     private readonly ILogger<LiveService> _log;
 
     private readonly GameCatalog _games;
+    private readonly LiveHistory _history;
+    private readonly Net.NetIncidents _netLags;
+    private readonly ProcessLog _procLog;
     private LiveSnapshot _current = new();
     private HwReading? _reading;
     private (double Ram, double Cpu) _self;
     private FrameHub.Stats? _stats;
+    private double? _dpcLong;
 
     // Game state
     private int _candidatePid;
@@ -49,8 +53,9 @@ public sealed partial class LiveService : BackgroundService
     private long _eventId;
 
     public LiveService(HardwareMonitor hw, FrameHub hub, NetworkMonitor net, SessionRecorder rec, PresentMonReader pm, MemoryMonitor mem, DiskMonitor disk, GameCatalog games,
-                       DpcMonitor dpc, Experiment exp, ILogger<LiveService> log)
+                       DpcMonitor dpc, Experiment exp, LiveHistory history, Net.NetIncidents netLags, ProcessLog procLog, ILogger<LiveService> log)
     {
+        _history = history; _netLags = netLags; _procLog = procLog;
         _mem = mem; _disk = disk; _games = games; _dpc = dpc; _exp = exp;
         _procs.Scanned += _exp.Scanned;
         _hw = hw; _hub = hub; _net = net; _rec = rec; _pm = pm; _log = log;
@@ -83,6 +88,7 @@ public sealed partial class LiveService : BackgroundService
             try { await timer.WaitForNextTickAsync(ct); } catch (OperationCanceledException) { break; }
         }
         EndSession();
+        _history.Flush();
         _exp.Dispose();
         _dpc.Stop();
     }
@@ -113,6 +119,19 @@ public sealed partial class LiveService : BackgroundService
         _self = _procs.Self();
         Detect();
         try { _mem.Sample(_hub.TrackedPid, _reading?.Ram.Used); } catch (Exception e) { _log.LogDebug(e, "memory sample failed"); }
+        // every metric of the live view, once a second, for the detail pages' periods (1 min to 24 h), with the longest
+        // driver DPC/ISR of the second (measured only while a game runs) and every program's CPU
+        var now = System.Diagnostics.Stopwatch.GetTimestamp();
+        _dpcLong = _dpc.Window(now - System.Diagnostics.Stopwatch.Frequency, now)?.LongestMs;
+        try { _history.Add(Current, _hub.WindowClean, _dpcLong); } catch (Exception e) { _log.LogDebug(e, "history sample failed"); }
+        try { using (AgentActivity.Time(AgentActivity.Scan)) _procLog.Second(); } catch (Exception e) { _log.LogDebug(e, "program CPU sample failed"); }
+        // network lags, with what was going on and where they came from
+        try
+        {
+            var cur = Current;
+            _netLags.Second(cur.Net, cur.Cpu.Cores.Length > 0 ? cur.Cpu.Cores.Average() : null, cur.Game, _net.TakeTraffic());
+        }
+        catch (Exception e) { _log.LogDebug(e, "network lag check failed"); }
         try { _disk.Sample(_hub.TrackedPid); } catch (Exception e) { _log.LogDebug(e, "disk sample failed"); }
 
         if (_rec.Active)
@@ -122,8 +141,16 @@ public sealed partial class LiveService : BackgroundService
             var m = _mem.Current;
             if (paused) r = null; // nothing measured: no stale values in the recording
             var (sp, ip) = _net.Pings;
+            // Out of the game (alt-tab, the Start menu…) the second is marked and its FPS, frametime and lows are not kept;
+            // back in it, they are again once the live window (emptied meanwhile) has a second of the game's frames.
+            var away = !_hub.Focused;
+            if (!_hub.WindowClean) s = null;
             _rec.Sample(s?.Fps, s?.Frametime, s?.Low1, r?.Gpu.Temp, r?.Cpu.Temp, r?.Gpu.Load, r?.Gpu.Power, _net.CurrentPing, _net.Server?.ToString(),
-                m.Game?.Gb, m.Game?.HardFaults, m.Used, r?.Cpu.CcdLoad, r?.Cpu.OtherParked, r?.Cpu.GameCcd, _exp.Condition, s?.PcLatency, sp, ip);
+                m.Game?.Gb, m.Game?.HardFaults, m.Used, r?.Cpu.CcdLoad, r?.Cpu.OtherParked, r?.Cpu.GameCcd, _exp.Condition, s?.PcLatency, sp, ip, away,
+                new SessionRecorder.Hw(HwLimits.GpuLimit(r?.Gpu.Limit), HwLimits.Bound(s?.Fps, s?.Frametime, s?.GpuBusy, r?.Gpu.Load),
+                    r is { Cpu.Cores.Length: > 0 } ? r.Cpu.Cores.Max() : null, r?.Cpu.Clock, r?.Gpu.Clock, _dpcLong,
+                    m.Commit, m.CommitLimit, m.HardFaults, m.PageFiles.Count > 0 ? m.PageFiles.Sum(f => f.Used) : null,
+                    _disk.Current?.Busy, _disk.Current?.Latency, _disk.Current?.Queue, _disk.Current?.Temp, _disk.Current?.Read));
         }
     }
 

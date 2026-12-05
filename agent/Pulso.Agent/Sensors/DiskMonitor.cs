@@ -18,7 +18,7 @@ public sealed partial class DiskMonitor : IDisposable
 {
     private const int Window = 120;
     private readonly ILogger<DiskMonitor> _log;
-    private readonly IntPtr _query, _cRead, _cWrite, _cIdle, _cLatency;
+    private readonly IntPtr _query, _cRead, _cWrite, _cIdle, _cLatency, _cRLat, _cWLat, _cQueue;
     private readonly Dictionary<int, Ring> _rings = new();
     private readonly Dictionary<int, (string? Model, string? Kind)> _ids = new();
     private readonly Ring _gameRing = new();
@@ -60,6 +60,9 @@ public sealed partial class DiskMonitor : IDisposable
             _cWrite = Add(@"\PhysicalDisk(*)\Disk Write Bytes/sec");
             _cIdle = Add(@"\PhysicalDisk(*)\% Idle Time");
             _cLatency = Add(@"\PhysicalDisk(*)\Avg. Disk sec/Transfer");
+            _cRLat = Add(@"\PhysicalDisk(*)\Avg. Disk sec/Read");
+            _cWLat = Add(@"\PhysicalDisk(*)\Avg. Disk sec/Write");
+            _cQueue = Add(@"\PhysicalDisk(*)\Current Disk Queue Length");
             PdhCollectQueryData(_query);
         }
         Task.Run(OpenSmart);
@@ -91,6 +94,7 @@ public sealed partial class DiskMonitor : IDisposable
         if (_query == IntPtr.Zero) return;
         PdhCollectQueryData(_query);
         var read = Instances(_cRead); var write = Instances(_cWrite); var idle = Instances(_cIdle); var lat = Instances(_cLatency);
+        var rlat = Instances(_cRLat); var wlat = Instances(_cWLat); var queue = Instances(_cQueue);
 
         // "0 C:", "1 D: E:" → disk number and its letters
         var disks = new Dictionary<int, string[]>();
@@ -138,6 +142,9 @@ public sealed partial class DiskMonitor : IDisposable
             Read = Round(Mb(read.GetValueOrDefault(inst)), 2), Write = Round(Mb(write.GetValueOrDefault(inst)), 2),
             Busy = idle.GetValueOrDefault(inst) is { } i ? Math.Round(Math.Clamp(100 - i, 0, 100), 1) : null,
             Latency = lat.GetValueOrDefault(inst) is { } l ? Math.Round(l * 1000, 2) : null,
+            ReadLatency = rlat.GetValueOrDefault(inst) is { } rl ? Math.Round(rl * 1000, 2) : null,
+            WriteLatency = wlat.GetValueOrDefault(inst) is { } wl ? Math.Round(wl * 1000, 2) : null,
+            Queue = queue.GetValueOrDefault(inst) is { } q ? Math.Round(q, 0) : null,
             ReadHistory = _rings[num].Ordered(_rings[num].Read).Select(v => Round(v, 2)).ToArray(),
             WriteHistory = _rings[num].Ordered(_rings[num].Write).Select(v => Round(v, 2)).ToArray(),
         };

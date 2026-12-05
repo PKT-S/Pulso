@@ -37,6 +37,11 @@ public sealed class SessionRow
     public double? CpuHot { get; init; }
     /// <summary>"cable" or "wifi" (null: not known).</summary>
     public string? NetLink { get; init; }
+    /// <summary>Minutes out of the game (alt-tab, the Start menu, another window in front): they do not count in the FPS,
+    /// the lows or the stutters. Null: recorded before Pulso kept it.</summary>
+    public double? AwayMinutes { get; init; }
+    /// <summary>«3 min fuera del juego» (under a minute: «menos de 1 min»), or "" when it was never out of it or it is not known.</summary>
+    public string AwayText => AwayMinutes is not { } a || a < 0.1 ? "" : (a < 1 ? "menos de 1 min" : Ui.Duration(a)) + " fuera del juego";
     public DateTime End => Start.AddMinutes(Minutes);
     public DateTime Day => Start.Date;
     public double StuttersPerHour => Minutes > 0 ? Stutters / (Minutes / 60) : 0;
@@ -92,6 +97,78 @@ public sealed record PeriodCauses(List<(string Cause, int N)> Causes, int Older,
 public sealed record ExperimentData(bool On, int? Condition, int SecondsLeft, List<(string Exe, string Name, List<(int Cond, double Minutes, int Stutters)> Conds)> Games);
 
 /// <summary>A session's samples in 10-second steps (/api/sessions/{id}/series).</summary>
+/// <summary>A metric over a period of the live history: average, extremes and percentiles over every second.</summary>
+public sealed record HStat(double Avg, double Min, double Max, double P1, double P5, double P50, double P95, double P99, int N);
+
+/// <summary>A program's CPU over a period: average and worst second (% of the whole CPU), and seconds it ran.</summary>
+public sealed record ProcUse(string Name, double Avg, double Max, int Seconds, double Ram = 0, double RamMax = 0, double Commit = 0, double Read = 0, double Write = 0);
+
+/// <summary>A paging file: where, its size, in use and peak (GB).</summary>
+public sealed record PageFile(string Path, double Size, double Used, double Peak);
+
+/// <summary>Who held the frames back and the hardware's limits over a period of games (Análisis «GPU» and «CPU»).</summary>
+public sealed class HwLimitsData
+{
+    public Dictionary<int, int> Bound { get; init; } = [];
+    public Dictionary<string, Dictionary<int, int>> ByGame { get; init; } = [];
+    public Dictionary<int, int> GpuLimit { get; init; } = [];
+    public int CpuSeconds { get; init; }
+    public int DpcSeconds { get; init; }
+    public Dictionary<string, int> Cpu { get; init; } = [];
+    public Dictionary<string, double> Figures { get; init; } = [];
+    public DateTime? Since { get; init; }
+    public List<(string Name, double Normal, double AtStutters, int Flagged, int Sessions)> Procs { get; init; } = [];
+    public double? Fig(string k) => Figures.TryGetValue(k, out var v) ? v : null;
+    /// <summary>Memory and disk: seconds measured, with each limit, since when; and both as they are now.</summary>
+    public int MemSeconds { get; init; }
+    public int DiskSeconds { get; init; }
+    public Dictionary<string, int> Mem { get; init; } = [];
+    public Dictionary<string, int> Disk { get; init; } = [];
+    public DateTime? MemSince { get; init; }
+    public double? RamTotal { get; init; }
+    public double? CommitLimit { get; init; }
+    public double? CommitPeak { get; init; }
+    public double? Compressed { get; init; }
+    public List<PageFile> PageFiles { get; init; } = [];
+    public string? PageFileMode { get; init; }
+    public string? DiskName { get; init; }
+    public string? DiskKind { get; init; }
+    public string? DiskLetters { get; init; }
+    public double? DiskFree { get; init; }
+    public double? DiskTotal { get; init; }
+    public double? DiskTemp { get; init; }
+    public double? DiskTempWarn { get; init; }
+    public double? DiskLife { get; init; }
+    public double? DiskWritten { get; init; }
+    public double? DiskHours { get; init; }
+}
+
+/// <summary>The live view's metrics over the last minutes or hours (the detail pages): per stretch of
+/// <see cref="Step"/> seconds, their average and their worst, and their figures over the whole period.</summary>
+public sealed class LiveHistoryData
+{
+    public DateTime From { get; init; }
+    public int Step { get; init; } = 1;
+    public int Seconds { get; init; }
+    public double[] T { get; init; } = [];
+    public Dictionary<string, double?[]> Avg { get; init; } = [];
+    public Dictionary<string, double?[]> Max { get; init; } = [];
+    public Dictionary<string, HStat> Stats { get; init; } = [];
+    /// <summary>Seconds of each code of the coded metrics («bound»: who set the FPS; «gpu_limit»: the GPU's limit).</summary>
+    public Dictionary<string, Dictionary<int, int>> Counts { get; init; } = [];
+    /// <summary>What the hardware can reach: gpu_clock_max, gpu_power_limit, vram_total, cpu_clock_max, cpu_threads, ram_total.</summary>
+    public Dictionary<string, double> Info { get; init; } = [];
+    /// <summary>pf_mode, pf_path, disk_name, disk_kind, disk_letters.</summary>
+    public Dictionary<string, string> Notes { get; init; } = [];
+    /// <summary>The programs that used the CPU in the period (% of the whole CPU), busiest first.</summary>
+    public List<ProcUse> Procs { get; init; } = [];
+    public int Count(string key, int code) => Counts.TryGetValue(key, out var c) ? c.GetValueOrDefault(code) : 0;
+    public int Total(string key) => Counts.TryGetValue(key, out var c) ? c.Values.Sum() : 0;
+    public double? InfoOf(string key) => Info.TryGetValue(key, out var v) ? v : null;
+    public double?[] Mean(string key) => Avg.TryGetValue(key, out var v) ? v : new double?[T.Length];
+    public double?[] Peak(string key) => Max.TryGetValue(key, out var v) ? v : new double?[T.Length];
+}
+
 public sealed class SeriesData
 {
     public int Step { get; init; } = 10;
@@ -114,6 +191,21 @@ public sealed class SeriesData
     public List<ServerLagSpan> ServerLags { get; init; } = [];
     public bool SplitPing => Server.Any(v => v is not null) && Internet.Any(v => v is not null);
     public List<StutterEvent> Events { get; init; } = [];
+    /// <summary>Share of each bucket out of the game (0–1); empty for sessions recorded before Pulso kept it.</summary>
+    public double?[] Away { get; init; } = [];
+    public bool AwayAt(int i) => i < Away.Length && Away[i] >= 0.5;
+    /// <summary>The stretches (s) spent mostly out of the game, consecutive buckets joined.</summary>
+    public List<(double From, double To)> AwaySpans()
+    {
+        var spans = new List<(double From, double To)>();
+        for (var i = 0; i < N; i++)
+        {
+            if (!AwayAt(i)) continue;
+            double from = T[i], to = Math.Min(T[i] + Step, Math.Max(Total, T[i] + Step));
+            if (spans.Count > 0 && Math.Abs(spans[^1].To - from) < 0.5) spans[^1] = (spans[^1].From, to); else spans.Add((from, to));
+        }
+        return spans;
+    }
     public int N => T.Length;
     public double Total => T.Length == 0 ? 0 : T[^1];
     public int IndexAt(double seconds) => N == 0 ? 0 : Math.Clamp((int)Math.Round(seconds / Step), 0, N - 1);
@@ -205,7 +297,7 @@ public static class History
                 Start = DateTimeOffset.FromUnixTimeMilliseconds((long)(r.N("start") ?? 0)).LocalDateTime, Minutes = r.N("minutes") ?? 0,
                 Fps = r.N("fps"), Low = r.N("low"), Low01 = r.N("low01"), GpuMax = r.N("gpuMax"), CpuMax = r.N("cpuMax"), Ping = r.N("ping"),
                 Stutters = (int)(r.N("stutters") ?? 0), Server = r.S("server"), Driver = r.S("driver"), GameRamMax = r.N("gameRamMax"), RamMax = r.N("ramMax"),
-                RamSpeed = r.N("ramSpeed") is { } rs ? (int)rs : null, GameVersion = r.S("gameVersion"), OsBuild = r.S("osBuild"), PcLatency = r.N("pcLatency"), GpuHot = r.N("gpuHot"), CpuHot = r.N("cpuHot"), NetLink = r.S("netLink"),
+                RamSpeed = r.N("ramSpeed") is { } rs ? (int)rs : null, GameVersion = r.S("gameVersion"), OsBuild = r.S("osBuild"), PcLatency = r.N("pcLatency"), GpuHot = r.N("gpuHot"), CpuHot = r.N("cpuHot"), NetLink = r.S("netLink"), AwayMinutes = r.N("awayMinutes"),
             });
         return list;
     }
@@ -263,13 +355,102 @@ public static class History
                 {
                     Step = step, T = t, Fps = Col("fps"), Gpu = Col("gpu"), Cpu = Col("cpu"), Ping = Col("ping"), GameRam = Col("gameRam"), Ram = Col("ram"),
                     HardFaults = Col("hardFaults"), Ccd0 = Col("ccd0"), Ccd1 = Col("ccd1"), OtherParked = Col("otherParked"), GameCcd = Col("gameCcd"), Events = events,
-                    Server = Col("server"), Internet = Col("internet"),
+                    Server = Col("server"), Internet = Col("internet"), Away = Col("away"),
                     ServerLags = r.A("serverLags").Select(e => new ServerLagSpan(e.N("start") ?? 0, e.N("end") ?? 0, e.N("peak") ?? 0, e.N("usual") ?? 0, e.N("internet"))).ToList(),
                 };
             }
             if (d is null || d.N == 0) return null;
             SeriesCache[s.Id] = d;
             return d;
+        }
+        catch { return null; }
+    }
+
+    /// <summary>Network lags with their cause: the last <paramref name="seconds"/>, or else the last <paramref name="days"/>
+    /// (optionally one game's); null without the agent.</summary>
+    public static async Task<List<NetLag>?> NetLags(int? seconds = null, int? days = null, string? exe = null)
+    {
+        try
+        {
+            var q = seconds is { } s ? $"seconds={s}" : $"days={days ?? 30}";
+            if (exe is not null) q += "&exe=" + Uri.EscapeDataString(exe);
+            using var resp = await Http.GetAsync("api/net/events?" + q);
+            if (!resp.IsSuccessStatusCode) return null;
+            using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync());
+            return NetLag.Parse(doc.RootElement);
+        }
+        catch { return null; }
+    }
+
+    /// <summary>The last <paramref name="seconds"/> of the live history (with or without a game), or null without the agent.</summary>
+    public static async Task<LiveHistoryData?> LiveHistory(int seconds)
+    {
+        try
+        {
+            using var resp = await Http.GetAsync($"api/history?seconds={seconds}");
+            if (!resp.IsSuccessStatusCode) return null;
+            using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync());
+            var r = doc.RootElement;
+            static Dictionary<string, double?[]> Cols(JsonElement o) => o.ValueKind != JsonValueKind.Object ? [] :
+                o.EnumerateObject().ToDictionary(p => p.Name, p => p.Value.EnumerateArray().Select(v => v.ValueKind == JsonValueKind.Number ? v.GetDouble() : (double?)null).ToArray());
+            var stats = new Dictionary<string, HStat>();
+            if (r.O("stats") is { ValueKind: JsonValueKind.Object } so)
+                foreach (var p in so.EnumerateObject())
+                {
+                    var s = p.Value;
+                    stats[p.Name] = new HStat(s.N("avg") ?? 0, s.N("min") ?? 0, s.N("max") ?? 0, s.N("p1") ?? 0, s.N("p5") ?? 0, s.N("p50") ?? 0, s.N("p95") ?? 0, s.N("p99") ?? 0, (int)(s.N("n") ?? 0));
+                }
+            return new LiveHistoryData
+            {
+                From = DateTimeOffset.FromUnixTimeSeconds((long)(r.N("from") ?? 0)).LocalDateTime, Step = (int)(r.N("step") ?? 1), Seconds = (int)(r.N("seconds") ?? 0),
+                T = r.A("t").Select(v => v.GetDouble()).ToArray(), Avg = Cols(r.O("avg")), Max = Cols(r.O("max")), Stats = stats,
+                Counts = r.O("counts") is { ValueKind: JsonValueKind.Object } co ? co.EnumerateObject().ToDictionary(p => p.Name, p => Codes(p.Value)) : [],
+                Info = r.O("info") is { ValueKind: JsonValueKind.Object } io ? io.EnumerateObject().Where(p => p.Value.ValueKind == JsonValueKind.Number).ToDictionary(p => p.Name, p => p.Value.GetDouble()) : [],
+                Procs = r.A("procs").Select(p => new ProcUse(p.S("name") ?? "?", p.N("avg") ?? 0, p.N("max") ?? 0, (int)(p.N("seconds") ?? 0),
+                    p.N("ram") ?? 0, p.N("ramMax") ?? 0, p.N("commit") ?? 0, p.N("read") ?? 0, p.N("write") ?? 0)).ToList(),
+                Notes = r.O("notes") is { ValueKind: JsonValueKind.Object } no ? no.EnumerateObject().Where(p => p.Value.ValueKind == JsonValueKind.String).ToDictionary(p => p.Name, p => p.Value.GetString()!) : [],
+            };
+        }
+        catch { return null; }
+    }
+
+    private static Dictionary<string, int> Ints(JsonElement o) => o.ValueKind != JsonValueKind.Object ? [] :
+        o.EnumerateObject().Where(p => p.Value.ValueKind == JsonValueKind.Number).ToDictionary(p => p.Name, p => (int)p.Value.GetDouble());
+
+    /// <summary>{"1": 30, "2": 5} → code → seconds.</summary>
+    private static Dictionary<int, int> Codes(JsonElement o) => o.ValueKind != JsonValueKind.Object ? [] :
+        o.EnumerateObject().Where(p => int.TryParse(p.Name, out _) && p.Value.ValueKind == JsonValueKind.Number).ToDictionary(p => int.Parse(p.Name), p => (int)p.Value.GetDouble());
+
+    /// <summary>Who held the frames back and the hardware's limits over the last <paramref name="days"/> of games (one or
+    /// all), or null without the agent.</summary>
+    public static async Task<HwLimitsData?> HwLimits(int days, string? exe)
+    {
+        if (Synthetic.On) return null;
+        try
+        {
+            using var resp = await Http.GetAsync($"api/hw/limits?days={days}" + (exe is null ? "" : $"&exe={Uri.EscapeDataString(exe)}"));
+            if (!resp.IsSuccessStatusCode) return null;
+            using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync());
+            var r = doc.RootElement;
+            return new HwLimitsData
+            {
+                Bound = Codes(r.O("bound")), GpuLimit = Codes(r.O("gpuLimit")),
+                ByGame = r.O("byGame") is { ValueKind: JsonValueKind.Object } bg ? bg.EnumerateObject().ToDictionary(p => p.Name.ToLowerInvariant(), p => Codes(p.Value)) : [],
+                CpuSeconds = (int)(r.N("cpuSeconds") ?? 0), DpcSeconds = (int)(r.N("dpcSeconds") ?? 0),
+                Cpu = Ints(r.O("cpu")),
+                Figures = r.O("figures") is { ValueKind: JsonValueKind.Object } f ? f.EnumerateObject().Where(p => p.Value.ValueKind == JsonValueKind.Number).ToDictionary(p => p.Name, p => p.Value.GetDouble()) : [],
+                Since = r.N("since") is { } ms ? DateTimeOffset.FromUnixTimeMilliseconds((long)ms).LocalDateTime : null,
+                Procs = r.A("procs").Select(p => (p.S("name") ?? "?", p.N("normal") ?? 0, p.N("atStutters") ?? 0, (int)(p.N("flagged") ?? 0), (int)(p.N("sessions") ?? 0))).ToList(),
+                MemSeconds = (int)(r.N("memSeconds") ?? 0), DiskSeconds = (int)(r.N("diskSeconds") ?? 0),
+                Mem = Ints(r.O("mem")), Disk = Ints(r.O("disk")),
+                MemSince = r.N("memSince") is { } ms2 ? DateTimeOffset.FromUnixTimeMilliseconds((long)ms2).LocalDateTime : null,
+                RamTotal = r.O("ram").N("total"), CommitLimit = r.O("ram").N("commitLimit"), CommitPeak = r.O("ram").N("commitPeak"), Compressed = r.O("ram").N("compressed"),
+                PageFiles = r.O("ram").A("pageFiles").Select(f => new PageFile(f.S("path") ?? "", f.N("size") ?? 0, f.N("used") ?? 0, f.N("peak") ?? 0)).ToList(),
+                PageFileMode = r.O("ram").S("pageFileMode"),
+                DiskName = r.O("diskNow").S("name"), DiskKind = r.O("diskNow").S("kind"), DiskLetters = r.O("diskNow").S("letters"),
+                DiskFree = r.O("diskNow").N("free"), DiskTotal = r.O("diskNow").N("total"), DiskTemp = r.O("diskNow").N("temp"), DiskTempWarn = r.O("diskNow").N("tempWarn"),
+                DiskLife = r.O("diskNow").N("life"), DiskWritten = r.O("diskNow").N("written"), DiskHours = r.O("diskNow").N("hours"),
+            };
         }
         catch { return null; }
     }

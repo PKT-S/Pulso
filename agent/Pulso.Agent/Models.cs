@@ -105,6 +105,13 @@ public sealed class RamInfo
     public double? Free { get; set; }
     public double? Commit { get; set; }
     public double? CommitLimit { get; set; }
+    /// <summary>The most committed since Windows started, GB.</summary>
+    public double? CommitPeak { get; set; }
+    /// <summary>The paging files (path, size, in use, peak; GB), and how they are set: "auto", "system", "custom:min-max" (MB), "none".</summary>
+    public List<PageFileInfo> PageFiles { get; set; } = [];
+    public string? PageFileMode { get; set; }
+    /// <summary>RAM holding compressed pages (Task Manager's «Comprimida»), GB.</summary>
+    public double? Compressed { get; set; }
     /// <summary>Pages read back from disk per second, system-wide (hard faults).</summary>
     public double? HardFaults { get; set; }
     public RamGame? Game { get; set; }
@@ -114,6 +121,14 @@ public sealed class RamInfo
     public List<RamModule> Modules { get; set; } = [];
     /// <summary>RAM in use, one value per second, oldest first (2 min).</summary>
     public double?[] History { get; set; } = [];
+}
+
+public sealed class PageFileInfo
+{
+    public string Path { get; set; } = "";
+    public double Size { get; set; }
+    public double Used { get; set; }
+    public double Peak { get; set; }
 }
 
 public sealed class RamGame
@@ -164,8 +179,11 @@ public sealed class DiskInfo
     public double? Write { get; set; }
     /// <summary>Share of the last second it was working, %.</summary>
     public double? Busy { get; set; }
-    /// <summary>How long a read or write took on average, ms.</summary>
+    /// <summary>How long a read or write took on average, ms; reads and writes apart; requests waiting now.</summary>
     public double? Latency { get; set; }
+    public double? ReadLatency { get; set; }
+    public double? WriteLatency { get; set; }
+    public double? Queue { get; set; }
     /// <summary>GB, of its volumes.</summary>
     public double? Free { get; set; }
     public double? Total { get; set; }
@@ -275,6 +293,8 @@ public sealed class SessionSummary
     public double? GpuHot { get; set; }
     public double? CpuHot { get; set; }
     public string? NetLink { get; set; }
+    /// <summary>Minutes out of the game (alt-tab, the Start menu, another window in front); null on sessions recorded before it was kept.</summary>
+    public double? AwayMinutes { get; set; }
 }
 
 public sealed class SessionSeriesDto
@@ -299,6 +319,8 @@ public sealed class SessionSeriesDto
     public List<double?> Server { get; set; } = [];
     public List<double?> Internet { get; set; } = [];
     public List<Net.ServerLag.Episode> ServerLags { get; set; } = [];
+    /// <summary>Share of each bucket's seconds out of the game (0–1). Empty for sessions recorded before it was kept.</summary>
+    public List<double?> Away { get; set; } = [];
     public List<SeriesEvent> Events { get; set; } = [];
 }
 
@@ -323,3 +345,34 @@ public sealed class SeriesEvent
     /// <summary>The black box is at /api/sessions/{id}/events/{eventId}/box.</summary>
     public bool Box { get; set; }
 }
+
+/// <summary>Who held the frames back and the hardware's limits over a period of games (seconds of each code).</summary>
+public sealed class HwLimitsDto
+{
+    /// <summary>Seconds each held the frame rate (Live.HwLimits: 1 GPU, 2 CPU, 3 a cap), in all and per game.</summary>
+    public Dictionary<string, int> Bound { get; set; } = [];
+    public Dictionary<string, Dictionary<string, int>> ByGame { get; set; } = [];
+    /// <summary>Seconds of each GPU limit under load (0 none, 1 power, 2 temperature, 3 hardware).</summary>
+    public Dictionary<string, int> GpuLimit { get; set; } = [];
+    /// <summary>Seconds with the CPU measured, and with each of its limits: core_full, hot, slow, dpc.</summary>
+    public int CpuSeconds { get; set; }
+    public int DpcSeconds { get; set; }
+    public Dictionary<string, int> Cpu { get; set; } = [];
+    public Dictionary<string, double> Figures { get; set; } = [];
+    /// <summary>The first second measured so (older games have none of it), Unix ms.</summary>
+    public long? Since { get; set; }
+    public List<HwProc> Procs { get; set; } = [];
+    /// <summary>Memory and disk: seconds measured, and with each limit (ram_full, commit_full, hard_faults,
+    /// game_paging; busy, slow, queue, hot). MemSince: as <see cref="Since"/>, for them.</summary>
+    public int MemSeconds { get; set; }
+    public int DiskSeconds { get; set; }
+    public Dictionary<string, int> Mem { get; set; } = [];
+    public Dictionary<string, int> Disk { get; set; } = [];
+    public long? MemSince { get; set; }
+    /// <summary>The memory and the disk now: paging files and how they are set, the disk's model, space and health.</summary>
+    public RamInfo? Ram { get; set; }
+    public DiskInfo? DiskNow { get; set; }
+}
+
+/// <summary>Another program in your games: its usual CPU and at stutters (% of the whole CPU), times blamed, games.</summary>
+public sealed record HwProc(string Name, double Normal, double AtStutters, int Flagged, int Sessions);

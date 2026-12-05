@@ -42,6 +42,10 @@ public sealed class FrameHub
     /// <summary>The tracked game is in the foreground (and has been for a moment).</summary>
     public bool Focused => _focused && Environment.TickCount64 - _unfocusedAt > RefocusGraceMs;
 
+    /// <summary>The live window holds only frames in focus (it starts empty on every return) and a second of them at
+    /// least: its FPS and lows are the game's own.</summary>
+    public bool WindowClean => _focused && Environment.TickCount64 - _unfocusedAt > RefocusGraceMs + 1000;
+
     /// <summary>Raised (on the PresentMon thread) for every frame of the tracked process.</summary>
     public event Action<double, byte>? TrackedFrame;
     /// <summary>Raised (on the PresentMon thread) when the game's presentation settles on another mode for 30 frames
@@ -78,6 +82,17 @@ public sealed class FrameHub
     public void Add(in Frame f)
     {
         var nowSec = Environment.TickCount64 / 1000;
+        var tick = Environment.TickCount64;
+        // focus first: the frames out of it (and just back) stay out of the live window, so its FPS and lows never mix
+        // the game's own frames with the throttled ones from the background
+        var tracked = f.Pid == _pid && _pid != 0;
+        if (tracked && tick - _focusCheck >= 100)
+        {
+            _focusCheck = tick;
+            _focused = Games.Win32.Foreground().Pid == f.Pid;
+        }
+        if (tracked && !_focused) _unfocusedAt = tick;
+        var counted = tick - _unfocusedAt > RefocusGraceMs; // not in the background, nor just back from it
         BoxFrame box;
         lock (_lock)
         {
@@ -94,19 +109,13 @@ public sealed class FrameHub
             box = new BoxFrame(qpc, (float)f.Ms, F(f.CpuBusy), F(f.CpuWait), F(f.GpuBusy), F(f.GpuWait), f.Mode);
             _ring[_ringN++ % RingSize] = box;
             _lastQpc = qpc;
-            _window.Enqueue(new WinFrame(_clock, f.Ms, f.GpuBusy, f.Latency, f.PcLatency));
+            if (counted) _window.Enqueue(new WinFrame(_clock, f.Ms, f.GpuBusy, f.Latency, f.PcLatency));
+            else _window.Clear();
             while (_window.Count > 0 && _window.Peek().X < _clock - WindowS) _window.Dequeue();
             _feed.Add((++_seq, _clock, f.Ms));
             if (_feed.Count > 12000) _feed.RemoveRange(0, _feed.Count - 10000);
         }
-        var tick = Environment.TickCount64;
-        if (tick - _focusCheck >= 100)
-        {
-            _focusCheck = tick;
-            _focused = Games.Win32.Foreground().Pid == f.Pid;
-        }
-        if (!_focused) _unfocusedAt = tick;
-        if (tick - _unfocusedAt <= RefocusGraceMs) return; // in the background, or just back from it
+        if (!counted) return; // in the background, or just back from it
 
         TrackedFrame?.Invoke(f.Ms, f.Mode);
         if (f.Mode != 0)

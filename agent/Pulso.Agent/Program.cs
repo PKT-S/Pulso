@@ -57,6 +57,9 @@ builder.Services.AddSingleton<PresentMonReader>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<PresentMonReader>());
 builder.Services.AddSingleton<DpcMonitor>();
 builder.Services.AddSingleton<Experiment>();
+builder.Services.AddSingleton<LiveHistory>();
+builder.Services.AddSingleton<NetIncidents>();
+builder.Services.AddSingleton<ProcessLog>();
 builder.Services.AddSingleton<LiveService>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<LiveService>());
 
@@ -93,7 +96,7 @@ app.MapGet("/api/status", (LiveService live, PresentMonReader pm) =>
 
 app.MapGet("/api/sessions", (Db db) => db.Query("""
     SELECT s.id, s.exe, COALESCE(g.name, s.game), s.start_ms, s.end_ms, s.fps, s.low1, s.low01, s.gpu_max, s.cpu_max, s.ping_avg, s.stutters,
-           s.server, s.driver, s.game_ram_max, s.ram_max, g.icon IS NOT NULL, s.ram_speed, s.game_version, s.os_build, s.pc_latency, s.gpu_hot, s.cpu_hot, s.net_link
+           s.server, s.driver, s.game_ram_max, s.ram_max, g.icon IS NOT NULL, s.ram_speed, s.game_version, s.os_build, s.pc_latency, s.gpu_hot, s.cpu_hot, s.net_link, s.away_s
     FROM sessions s LEFT JOIN games g ON g.exe = lower(s.exe) WHERE s.end_ms IS NOT NULL ORDER BY s.start_ms
     """, r => new SessionSummary
 {
@@ -103,7 +106,7 @@ app.MapGet("/api/sessions", (Db db) => db.Query("""
     Stutters = r.GetInt32(11), Server = r.IsDBNull(12) ? null : r.GetString(12), Driver = r.IsDBNull(13) ? null : r.GetString(13),
     GameRamMax = Db.D(r, 14), RamMax = Db.D(r, 15), Icon = r.GetBoolean(16),
     RamSpeed = r.IsDBNull(17) ? null : r.GetInt32(17), GameVersion = r.IsDBNull(18) ? null : r.GetString(18), OsBuild = r.IsDBNull(19) ? null : r.GetString(19), PcLatency = Db.D(r, 20), GpuHot = Db.D(r, 21) is double gh && gh > 0 ? Math.Round(gh, 1) : null, CpuHot = Db.D(r, 22) is double ch && ch > 0 ? Math.Round(ch, 1) : null,
-    NetLink = r.IsDBNull(23) ? null : r.GetString(23),
+    NetLink = r.IsDBNull(23) ? null : r.GetString(23), AwayMinutes = Db.D(r, 24) is double aw ? Math.Round(aw / 60.0, 1) : null,
 }));
 
 // A game's icon, as read from its exe when it was recorded (PNG, a one-image .ico or Steam's JPEG). Only bytes from the
@@ -122,10 +125,10 @@ app.MapGet("/api/sessions/{id:long}/series", (long id, Db db) =>
     var dto = new SessionSeriesDto { Step = step };
     foreach (var row in db.Query("""
         SELECT t / 10 AS b, AVG(fps), AVG(gpu_temp), AVG(cpu_temp), AVG(ping), MAX(game_ram), MAX(ram_used), MAX(game_hf),
-               AVG(ccd0_load), AVG(ccd1_load), AVG(other_parked), AVG(game_ccd), AVG(srv_ping), AVG(inet_ping)
+               AVG(ccd0_load), AVG(ccd1_load), AVG(other_parked), AVG(game_ccd), AVG(srv_ping), AVG(inet_ping), AVG(away)
         FROM samples WHERE session_id=$id GROUP BY b ORDER BY b
         """, r => (B: r.GetInt64(0), Fps: Db.D(r, 1), Gpu: Db.D(r, 2), Cpu: Db.D(r, 3), Ping: Db.D(r, 4), Gr: Db.D(r, 5), Ru: Db.D(r, 6), Hf: Db.D(r, 7),
-                   C0: Db.D(r, 8), C1: Db.D(r, 9), Op: Db.D(r, 10), Gc: Db.D(r, 11), Sp: Db.D(r, 12), Ip: Db.D(r, 13)), ("$id", id)))
+                   C0: Db.D(r, 8), C1: Db.D(r, 9), Op: Db.D(r, 10), Gc: Db.D(r, 11), Sp: Db.D(r, 12), Ip: Db.D(r, 13), Aw: Db.D(r, 14)), ("$id", id)))
     {
         dto.T.Add(row.B * step);
         dto.Fps.Add(row.Fps is null ? null : Math.Round(row.Fps.Value, 1));
@@ -141,7 +144,9 @@ app.MapGet("/api/sessions/{id:long}/series", (long id, Db db) =>
         dto.GameCcd.Add(row.Gc is null ? null : Math.Round(row.Gc.Value, 2));
         dto.Server.Add(row.Sp is null ? null : Math.Round(row.Sp.Value, 1));
         dto.Internet.Add(row.Ip is null ? null : Math.Round(row.Ip.Value, 1));
+        dto.Away.Add(row.Aw is null ? null : Math.Round(row.Aw.Value, 2));
     }
+    if (dto.Away.All(v => v is null)) dto.Away.Clear();
     // the server's lags, second by second (a 10 s average would hide them)
     var pings = db.Query("SELECT t, srv_ping, inet_ping FROM samples WHERE session_id=$id AND inet_ping IS NOT NULL ORDER BY t",
         r => (T: r.GetInt64(0), Server: Db.D(r, 1), Internet: Db.D(r, 2)), ("$id", id));
@@ -160,6 +165,42 @@ app.MapGet("/api/sessions/{id:long}/series", (long id, Db db) =>
             Overlap = r.IsDBNull(13) ? null : r.GetInt32(13), Cond = r.IsDBNull(14) ? null : r.GetInt32(14), Box = r.GetBoolean(15),
         }, ("$id", id));
     return dto.T.Count == 0 ? Results.NotFound() : Results.Ok(dto);
+});
+
+// The live view's metrics over the last N seconds (30 s to 24 h), for the detail pages.
+// Every live metric over the last N seconds, with what the hardware can reach and the programs that used the CPU.
+app.MapGet("/api/history", (int? seconds, LiveHistory history, ProcessLog procs, LiveService live) =>
+{
+    var d = history.Query(seconds ?? 300);
+    var c = live.Current;
+    void Info(string k, double? v) { if (v is > 0) d.Info[k] = v.Value; }
+    Info("gpu_clock_max", c.Gpu.ClockMax); Info("gpu_power_limit", c.Gpu.PowerLimit); Info("vram_total", c.Gpu.VramTotal);
+    Info("cpu_clock_max", c.Cpu.ClockMax); Info("cpu_threads", Environment.ProcessorCount); Info("ram_total", c.Ram.Total);
+    Info("commit_peak", c.Ram.CommitPeak); Info("commit_limit", c.Ram.CommitLimit);
+    Info("disk_free", c.Disk?.Free); Info("disk_total", c.Disk?.Total); Info("disk_temp_warn", c.Disk?.TempWarn); Info("disk_life", c.Disk?.Life);
+    void Note(string k, string? v) { if (!string.IsNullOrEmpty(v)) d.Notes[k] = v; }
+    Note("pf_mode", c.Ram.PageFileMode); Note("pf_path", string.Join(", ", c.Ram.PageFiles.Select(f => f.Path)));
+    Note("disk_name", c.Disk?.Name); Note("disk_kind", c.Disk?.Kind); Note("disk_letters", c.Disk?.Letters);
+    try { d.Procs = procs.Query(d.Seconds); } catch { /* without the programs */ }
+    return Results.Ok(d);
+});
+
+// Who held the frames back and the hardware's limits over the last N days of games (Análisis «GPU» and «CPU»).
+app.MapGet("/api/hw/limits", (int? days, string? exe, SessionRecorder rec, LiveService live) =>
+{
+    var c = live.Current;
+    var d = rec.HwLimits(DateTimeOffset.UtcNow.AddDays(-Math.Clamp(days ?? 30, 1, 3660)).ToUnixTimeMilliseconds(), string.IsNullOrEmpty(exe) ? null : exe, c.Cpu.ClockMax, c.Ram.Total);
+    d.Ram = new RamInfo { Total = c.Ram.Total, Commit = c.Ram.Commit, CommitLimit = c.Ram.CommitLimit, CommitPeak = c.Ram.CommitPeak, PageFiles = c.Ram.PageFiles, PageFileMode = c.Ram.PageFileMode, Compressed = c.Ram.Compressed };
+    d.DiskNow = c.Disk is { } k ? new DiskInfo { Number = k.Number, Name = k.Name, Kind = k.Kind, Letters = k.Letters, Free = k.Free, Total = k.Total, Temp = k.Temp, TempWarn = k.TempWarn, Life = k.Life, Written = k.Written, Hours = k.Hours } : null;
+    return Results.Ok(d);
+});
+
+// Network lags with their cause: the last N seconds (the detail page) or N days (Análisis), optionally of one game.
+app.MapGet("/api/net/events", (int? seconds, int? days, string? exe, NetIncidents lags) =>
+{
+    var from = seconds is { } s ? DateTimeOffset.UtcNow.ToUnixTimeSeconds() - Math.Clamp(s, 30, 86400)
+        : DateTimeOffset.UtcNow.AddDays(-Math.Clamp(days ?? 30, 1, 3660)).ToUnixTimeSeconds();
+    return Results.Ok(lags.Since(from, string.IsNullOrEmpty(exe) ? null : exe));
 });
 
 Api.MapStutters(app);

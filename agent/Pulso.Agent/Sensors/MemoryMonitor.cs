@@ -9,7 +9,8 @@ namespace Pulso.Agent.Sensors;
 ///  - GetPerformanceInfo for the commit charge;
 ///  - NtQuerySystemInformation for each process's private working set (the "Memory" column of Task Manager) and
 ///    hard faults, read straight from one buffer every 5 s instead of opening every process;
-///  - SMBIOS type 17 for the installed modules, their rated and configured speed (EXPO/XMP on or off).
+///  - SMBIOS type 17 for the installed modules, their rated and configured speed (EXPO/XMP on or off);
+///  - NtQuerySystemInformation for the paging files (size, in use, peak) and the registry for how they are set.
 /// </summary>
 public sealed partial class MemoryMonitor : IDisposable
 {
@@ -37,6 +38,10 @@ public sealed partial class MemoryMonitor : IDisposable
     public int? RamSpeed => _modules.Select(m => m.ConfiguredSpeed).Where(v => v is > 0).Min();
     private readonly object _lock = new();
     private RamInfo _info = new();
+    private List<PageFileInfo> _pageFiles = [];
+    private string? _pageMode;
+    private long _pageTick = long.MinValue / 2;
+    private double? _compressed;
 
     public MemoryMonitor(ILogger<MemoryMonitor> log)
     {
@@ -69,7 +74,7 @@ public sealed partial class MemoryMonitor : IDisposable
     /// <summary>Once a second. Processes are walked every 5 s (and for the game, every second it is tracked).</summary>
     public void Sample(int gamePid, double? lhmUsed)
     {
-        double? used = null, total = null, avail = null, commit = null, commitLimit = null;
+        double? used = null, total = null, avail = null, commit = null, commitLimit = null, commitPeak = null;
         var pi = new PerformanceInformation { Size = Marshal.SizeOf<PerformanceInformation>() };
         if (GetPerformanceInfo(out pi, pi.Size))
         {
@@ -79,6 +84,13 @@ public sealed partial class MemoryMonitor : IDisposable
             used = total - avail;
             commit = pi.CommitTotal * page / Gb;
             commitLimit = pi.CommitLimit * page / Gb;
+            commitPeak = pi.CommitPeak * page / Gb;
+            if (Environment.TickCount64 - _pageTick >= 5000)
+            {
+                _pageTick = Environment.TickCount64;
+                try { _pageFiles = PageFiles(page); } catch { /* keep the last */ }
+                try { _pageMode = PageMode(); } catch { _pageMode = null; }
+            }
         }
         used ??= lhmUsed;
 
@@ -105,7 +117,8 @@ public sealed partial class MemoryMonitor : IDisposable
         {
             Used = R(used, 1), Total = HardwareMonitor.InstalledGb ?? R(total, 0), Available = R(avail, 2),
             Modified = R(modified, 2), Standby = R(standby, 2), Free = R(free, 2),
-            Commit = R(commit, 1), CommitLimit = R(commitLimit, 1),
+            Commit = R(commit, 1), CommitLimit = R(commitLimit, 1), CommitPeak = R(commitPeak, 1),
+            PageFiles = _pageFiles, PageFileMode = _pageMode, Compressed = R(_compressed, 2),
             HardFaults = R(pagesIn, 0),
             Game = _game,
             TopOther = _topOther,
@@ -136,6 +149,7 @@ public sealed partial class MemoryMonitor : IDisposable
         var groups = new Dictionary<string, (long Bytes, int Count)>(StringComparer.OrdinalIgnoreCase);
         var faults = new Dictionary<long, uint>(_lastFaults.Count);
         RamGame? game = null;
+        double? compressed = null;
         var offset = 0;
         while (true)
         {
@@ -148,6 +162,8 @@ public sealed partial class MemoryMonitor : IDisposable
             var pid = Marshal.ReadIntPtr(p, 0x50).ToInt64();
             var name = pid == 0 ? "Idle" : namePtr == IntPtr.Zero ? "System" : Marshal.PtrToStringUni(namePtr, nameLen / 2);
             faults[pid] = hard;
+            // the compressed store lives in the working set of «Memory Compression» (Task Manager's «Comprimida»)
+            if (name == "Memory Compression") compressed = Marshal.ReadInt64(p, 0x90) / Gb;
             if (pid != 0)
             {
                 groups[name] = groups.TryGetValue(name, out var g) ? (g.Bytes + priv, g.Count + 1) : (priv, 1);
@@ -162,6 +178,7 @@ public sealed partial class MemoryMonitor : IDisposable
         }
         _lastFaults.Clear();
         foreach (var kv in faults) _lastFaults[kv.Key] = kv.Value;
+        _compressed = compressed;
         _lastProcTick = now;
         if (gamePid != _histPid) { _histPid = gamePid; _gameHist.Clear(); _step = 10; _nextHistTick = 0; _peak = 0; }
         if (game is { Gb: { } gb })
@@ -195,6 +212,57 @@ public sealed partial class MemoryMonitor : IDisposable
             .OrderByDescending(kv => kv.Value.Bytes).Take(7)
             .Select(kv => new RamProcess { Name = kv.Key, Gb = Math.Round(kv.Value.Bytes / Gb, 2), Count = kv.Value.Count })
             .ToList();
+    }
+
+    // ------------------------------------------------------------------ paging files
+    /// <summary>Each paging file: path, size, in use and peak (SYSTEM_PAGEFILE_INFORMATION, in pages).</summary>
+    private static List<PageFileInfo> PageFiles(double page)
+    {
+        var list = new List<PageFileInfo>();
+        var size = 4096;
+        var buf = Marshal.AllocHGlobal(size);
+        try
+        {
+            int status;
+            while ((status = NtQuerySystemInformation(18 /* SystemPageFileInformation */, buf, size, out var need)) == unchecked((int)0xC0000004) && size < 1 << 20)
+            {
+                Marshal.FreeHGlobal(buf);
+                size = Math.Max(size * 2, need);
+                buf = Marshal.AllocHGlobal(size);
+            }
+            if (status != 0) return list;
+            for (var off = 0; ;)
+            {
+                var p = buf + off;
+                var next = Marshal.ReadInt32(p);
+                var total = (uint)Marshal.ReadInt32(p, 4);
+                var inUse = (uint)Marshal.ReadInt32(p, 8);
+                var peak = (uint)Marshal.ReadInt32(p, 12);
+                var len = (ushort)Marshal.ReadInt16(p, 16);
+                var str = Marshal.ReadIntPtr(p, 24);
+                var path = str == IntPtr.Zero ? "" : Marshal.PtrToStringUni(str, len / 2);
+                if (path.StartsWith(@"\??\", StringComparison.Ordinal)) path = path[4..];
+                if (total > 0) list.Add(new PageFileInfo { Path = path, Size = Math.Round(total * page / Gb, 1), Used = Math.Round(inUse * page / Gb, 2), Peak = Math.Round(peak * page / Gb, 2) });
+                if (next == 0) break;
+                off += next;
+            }
+        }
+        finally { Marshal.FreeHGlobal(buf); }
+        return list;
+    }
+
+    /// <summary>How the paging file is set: "auto" (Windows manages every drive's), "system" (system-managed size),
+    /// "custom" (a size you chose: "custom:4096-8192" MB) or "none".</summary>
+    private static string? PageMode()
+    {
+        using var k = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management");
+        if (k?.GetValue("PagingFiles") is not string[] files) return null;
+        var entries = files.Where(f => !string.IsNullOrWhiteSpace(f)).ToList();
+        if (entries.Count == 0) return "none";
+        if (entries.Any(e => e.StartsWith("?:", StringComparison.Ordinal))) return "auto";
+        var parts = entries[0].Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        if (parts.Length >= 3 && int.TryParse(parts[1], out var min) && int.TryParse(parts[2], out var max) && (min > 0 || max > 0)) return $"custom:{min}-{max}";
+        return "system";
     }
 
     // ------------------------------------------------------------------ SMBIOS modules

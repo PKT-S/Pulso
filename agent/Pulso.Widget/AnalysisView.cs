@@ -39,6 +39,14 @@ public sealed class AnalysisView : Page
     private readonly DayHourHeat _heat = new();
     private readonly TrendChart _trend = new();
     private readonly Card _gameCard, _trendCard, _daysCard, _heatCard, _causeCard, _expCard, _sesCard, _empty;
+    // «Red»: where the network lags came from, and the latest ones with what was going on
+    private readonly Card _netCauseCard, _netListCard;
+    // «GPU» and «CPU»: who set the FPS and the GPU's limits; the CPU's limits and the other programs in your games
+    private readonly Card _boundCard, _gpuLimCard, _cpuLimCard, _procCard;
+    // «Memoria» and «Disco»: how often each was at its limit, and how they are (paging file; space, health)
+    private readonly Card _memLimCard, _memCard, _diskLimCard, _diskCard;
+    private int _hwGen;
+    private int _netGen;
     private readonly Btn _expBtn;
     private int _stutterGen;
     private readonly Border _gameHost = new();
@@ -46,7 +54,6 @@ public sealed class AnalysisView : Page
     private readonly TextBlock _trendNote = Label("", 12.5), _sesCount = Label(""), _foot = Label("");
     private readonly StackPanel _sesHead = new() { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center };
     private readonly StackPanel _sesBody = new();
-    private readonly Grid _sesTitle = new() { Margin = new Thickness(0, 10, 0, 0) };
     private readonly LiveSession _live;
     private string? _gameShown;                     // what the game card shows (null: the list), to animate only on change
     private readonly Dictionary<string, Spring> _bars0 = [];
@@ -98,6 +105,16 @@ public sealed class AnalysisView : Page
         _heatCard.Body.Children.Add(hb);
 
         _causeCard = NewCard(Palette.Neg, "Causas de los tirones");
+        _netCauseCard = NewCard(Palette.Net, "Causas de los tirones de red");
+        _netListCard = NewCard(Palette.Net, "Últimos tirones de red");
+        _boundCard = NewCard(Palette.Gpu, "Quién marca tus FPS");
+        _gpuLimCard = NewCard(Palette.Gpu, "Límites de la GPU");
+        _cpuLimCard = NewCard(Palette.Cpu, "Límites de la CPU");
+        _procCard = NewCard(Palette.Cpu, "Programas en tus partidas");
+        _memLimCard = NewCard(Palette.Ram, "Límites de la memoria");
+        _memCard = NewCard(Palette.Ram, "Memoria y paginación");
+        _diskLimCard = NewCard(Palette.Disk, "Límites del disco");
+        _diskCard = NewCard(Palette.Disk, "Tu disco");
         _expCard = NewCard(Palette.Warn, "Prueba de tirones");
         _expBtn = new Btn("Empezar la prueba", ToggleExperiment, height: 28);
         _expCard.MetaElement(_expBtn);
@@ -108,13 +125,13 @@ public sealed class AnalysisView : Page
         _kStreak.Body.Children.Add(_sStreak);
         _sAvg.Tip = i => _sum.Sessions.ElementAtOrDefault(i) is { } s ? [$"{History.Game(s.Game).Name} · {Fmt.ShortDate(s.Start)}", $"`{Ui.Duration(s.Minutes)}`"] : [];
 
-        _sesTitle.Children.Add(SectionTitle("Sesiones"));
+        // a card like every other (title, and the count where the others have their meta), not a heading over it
         _sesHead.Children.Add(_sesCount);
-        _sesTitle.Children.Add(_sesHead);
-        _sesCard = NewCard(Palette.Frames, "");
+        _sesCard = NewCard(Palette.Frames, "Sesiones");
+        _sesCard.MetaElement(_sesHead);
         _sesCard.Body.Children.Add(_sesBody);
-        _sesBody.Margin = new Thickness(-12, -6, -12, -4);
-        _foot.Margin = new Thickness(0, 12, 0, 0);
+        _sesBody.Margin = new Thickness(-12, 4, -12, -4);
+        _foot.Margin = new Thickness(0, -12, 0, 0);
 
         _empty = NewCard(Palette.Frames, "Tu primera sesión");
         var et = Label("Abre un juego con el agente de Pulso en marcha. Cuando lleve 15 segundos en primer plano a pantalla completa, la sesión se graba sola: FPS, 1% low, temperaturas, ping y cada tirón. Las sesiones de menos de 2 minutos se descartan.", 14, Palette.Soft);
@@ -192,13 +209,18 @@ public sealed class AnalysisView : Page
         g.Add((_gameCard, half)); g.Add((_trendCard, half));
         g.Add((_daysCard, half)); g.Add((_heatCard, half));
         g.Add((_causeCard, half)); g.Add((_expCard, half));
+        // every area a pair of twin cards in the same grid (where from · the latest), then the sessions the full width
+        g.Add((_netCauseCard, half)); g.Add((_netListCard, half));
+        g.Add((_boundCard, half)); g.Add((_gpuLimCard, half));
+        g.Add((_cpuLimCard, half)); g.Add((_procCard, half));
+        g.Add((_memLimCard, half)); g.Add((_memCard, half));
+        g.Add((_diskLimCard, half)); g.Add((_diskCard, half));
+        g.Add((_sesCard, 12));
         var cards = Columns(12, 24, g);
         cards.Margin = new Thickness(-12, 12, -12, 0);
         Body.Children.Add(cards);
-        Detach(_sesTitle); Body.Children.Add(_sesTitle);
-        Detach(_sesCard); Body.Children.Add(_sesCard);
         Detach(_foot); Body.Children.Add(_foot);
-        EnterOnce(_filter, _kTime, _kCount, _kAvg, _kStreak, _gameCard, _trendCard, _daysCard, _heatCard, _causeCard, _expCard, _sesCard);
+        EnterOnce(_filter, _kTime, _kCount, _kAvg, _kStreak, _gameCard, _trendCard, _daysCard, _heatCard, _causeCard, _expCard, _netCauseCard, _netListCard, _boundCard, _gpuLimCard, _cpuLimCard, _procCard, _memLimCard, _memCard, _diskLimCard, _diskCard, _sesCard);
     }
 
     private void Refresh(bool animate)
@@ -256,6 +278,8 @@ public sealed class AnalysisView : Page
         _heatCard.Meta = peak.m > 0 ? $"Pico: {Fmt.WeekLong[peak.d]} de {peak.h:00}:00 a {(peak.h + 1) % 24:00}:00" : "";
         _heat.Set(_sum.DayHour, _days, animate);
         StutterCards();
+        NetCards();
+        HwCards();
         Sessions(animate);
     }
 
@@ -315,6 +339,174 @@ public sealed class AnalysisView : Page
     };
 
     /// <summary>Both cards ask the agent (they are not in the history): drawn when the answers arrive.</summary>
+    /// <summary>The network lags of the period (and game): asked of the agent, drawn when they arrive.</summary>
+    private async void NetCards()
+    {
+        var gen = ++_netGen;
+        var lags = await History.NetLags(days: _days, exe: _game);
+        if (gen != _netGen) return;
+        var list = lags ?? [];
+        var rows = new StackPanel();
+        var max = NetLag.Causes.Select(c => list.Count(l => l.Cause == c)).DefaultIfEmpty(0).Max();
+        var k = 0;
+        foreach (var cause in NetLag.Causes)
+        {
+            var of = list.Where(l => l.Cause == cause).ToList();
+            var n = of.Count;
+            var secs = of.Sum(l => l.Seconds);
+            var name = NetLag.Name(cause, list.FirstOrDefault(l => l.Link is not null)?.Link);
+            var what = cause switch
+            {
+                "busy" => "Tu propia conexión iba llena (descargas o subidas) y el ping subió con ella.",
+                "local" => "El ping a tu router subió: Wi‑Fi, cable o router, antes de internet.",
+                "isp" => "Tu router bien y el ping a internet mal: tu proveedor o la línea.",
+                "server" => "Tu internet bien y solo el servidor del juego mal: el servidor o su ruta.",
+                _ => "Subidas pequeñas a la vez, sin un tramo que destaque.",
+            };
+            rows.Children.Add(SessionView.CauseRow(name, n == 0 ? "—" : $"{n} · {(secs < 120 ? $"{Palette.Num(secs, 0)} s" : $"{Palette.Num(secs / 60, 0)} min")}",
+                max == 0 ? 0 : (double)n / max, double.NaN, NetLag.Tone(cause), k++ * 0.05, [name, $"`{n}` {Fmt.Plural(n, "tirón", "tirones")}", what]));
+        }
+        var foot = new List<string>();
+        if (lags is null) foot.Add("Sin conexión con el agente de Pulso.");
+        else if (list.Count == 0) foot.Add("Ningún tirón de red en este periodo.");
+        else
+        {
+            var top = list.GroupBy(l => l.Cause).MaxBy(g => g.Count())!;
+            foot.Add($"La mayoría ({Palette.Num(100.0 * top.Count() / list.Count, 0)} %): {NetLag.Name(top.Key, top.First().Link).ToLowerInvariant()}.");
+            var hour = list.GroupBy(l => l.Start.Hour).MaxBy(g => g.Count())!;
+            if (hour.Count() >= 3) foot.Add($"La hora con más: de {hour.Key} a {(hour.Key + 1) % 24} h ({hour.Count()}).");
+            var during = list.Count(l => l.Exe is not null);
+            foot.Add($"{during} de {list.Count} con un juego abierto.");
+        }
+        _netCauseCard.Meta = list.Count > 0 ? $"{list.Count} {Fmt.Plural(list.Count, "tirón", "tirones")}" : "";
+        CardBody(_netCauseCard, rows, string.Join(" ", foot));
+        _netListCard.Meta = list.Count > 5 ? $"5 de {list.Count}" : "";
+        CardBody(_netListCard, new NetLagList(list, 5, showGame: _game is null, "Tu red ha ido estable: ningún tirón."),
+            lags is null ? "" : "Pulso mide cada segundo el ping a tu router, a internet y al servidor del juego. El detalle, al pulsar «Red» en En vivo.");
+    }
+
+    /// <summary>The GPU and CPU pairs: asked of the agent (they read every second of the games), drawn when they arrive.</summary>
+    private async void HwCards()
+    {
+        var gen = ++_hwGen;
+        var h = await History.HwLimits(_days, _game);
+        if (gen != _hwGen) return;
+        int B(int c) => h?.Bound.GetValueOrDefault(c) ?? 0;
+        int L(int c) => h?.GpuLimit.GetValueOrDefault(c) ?? 0;
+        var since = h?.Since is { } sn && sn > _sum.From ? $"Medido desde el {Fmt.ShortDate(sn)}: las partidas de antes no lo tienen." : "";
+        string Join(params string[] parts) => string.Join(" ", parts.Where(p => p != ""));
+        string Pc(double v) => $"{Palette.Num(v, 0)} %";
+
+        // who set the FPS, and per game when there are several
+        var games = "";
+        if (_game is null && h is { ByGame.Count: > 1 })
+            games = string.Join(" · ", h.ByGame.OrderByDescending(g => g.Value.Values.Sum()).Take(3).Select(g =>
+            {
+                var t = Math.Max(1, g.Value.Values.Sum());
+                var top = HwParts.Bounds.MaxBy(b => g.Value.GetValueOrDefault(b.Code));
+                return $"{History.Game(g.Key).Name}: {top.Name.ToLowerInvariant()} ({Pc(100.0 * g.Value.GetValueOrDefault(top.Code) / t)})";
+            })) + ".";
+        var boundTotal = HwParts.Bounds.Sum(b => B(b.Code));
+        _boundCard.Meta = boundTotal > 0 ? $"{Ui.Duration(boundTotal / 60.0)} de juego" : "";
+        CardBody(_boundCard, HwParts.Rows(HwParts.Bounds, B, "del tiempo de juego"),
+            h is null ? "Sin conexión con el agente de Pulso." : Join(HwParts.BoundVerdict(B), games, since));
+
+        // the GPU's limits under load, with its temperatures
+        var f = h?.Figures ?? [];
+        double? F(string k) => f.TryGetValue(k, out var v) ? v : null;
+        var temps = F("gpu_temp") is { } gt ? $"Temperatura media {Palette.Num(gt, 0)} °C, {Palette.Num(F("gpu_temp_max"), 0)} como mucho." : "";
+        var limTotal = HwParts.GpuLimits.Sum(b => L(b.Code));
+        _gpuLimCard.Meta = limTotal > 0 ? $"{Ui.Duration(limTotal / 60.0)} con carga" : "";
+        CardBody(_gpuLimCard, HwParts.Rows(HwParts.GpuLimits, L, "del tiempo con carga"),
+            h is null ? "" : Join(HwParts.GpuVerdict(L, F("gpu_clock"), null, F("gpu_power"), null), temps));
+
+        // the CPU's limits, each against the seconds it was measured
+        var cpu = h?.Cpu ?? [];
+        int C(int code) => cpu.GetValueOrDefault(code switch { 0 => "core_full", 1 => "hot", 2 => "slow", _ => "dpc" });
+        int Of(int code) => code == 3 ? h?.DpcSeconds ?? 0 : h?.CpuSeconds ?? 0;
+        var cpuFoot = new List<string>();
+        if (F("core_max") is { } cm) cpuFoot.Add($"El núcleo más cargado, al {Pc(cm)} de media.");
+        if (F("cpu_temp") is { } ct) cpuFoot.Add($"Temperatura media {Palette.Num(ct, 0)} °C, {Palette.Num(F("cpu_temp_max"), 0)} como mucho.");
+        if (F("cpu_clock") is { } cc && F("cpu_clock_max") is { } cx) cpuFoot.Add($"Reloj medio {Palette.Num(cc, 0)} MHz de {Palette.Num(cx, 0)}.");
+        if (F("dpc_max") is { } dm) cpuFoot.Add($"El DPC más largo, {Palette.Num(dm, 2)} ms.");
+        _cpuLimCard.Meta = h is { CpuSeconds: > 0 } ? $"{Ui.Duration(h.CpuSeconds / 60.0)} de juego" : "";
+        CardBody(_cpuLimCard, HwParts.Rows(HwParts.CpuLimits, C, "del tiempo de juego", Of), h is null ? "" : Join(string.Join(" ", cpuFoot), cpuFoot.Count == 0 ? "Sin partidas medidas así en este periodo." : ""));
+
+        // the other programs in those games
+        var procs = (h?.Procs ?? []).Select(p => (p.Name, p.Normal, 0.0,
+            $"En los tirones, `{Palette.Num(p.AtStutters, 1)} %` · señalado en `{p.Flagged}` · en {p.Sessions} {Fmt.Plural(p.Sessions, "partida", "partidas")}")).ToList();
+        var flagged = (h?.Procs ?? []).Where(p => p.Flagged > 0).MaxBy(p => p.Flagged);
+        _procCard.Meta = procs.Count > 0 ? "% de toda la CPU" : "";
+        CardBody(_procCard, HwParts.ProcRows(procs, 5, "Sin programas medidos en este periodo."),
+            h is null ? "" : Join("Lo que usan de media mientras juegas, sin contar el juego.",
+                flagged is { } fl ? $"El que más tirones se llevó: {HwParts.Pretty(fl.Name)} ({fl.Flagged})." : "Ninguno se disparó a la vez que un tirón."));
+        MemDiskCards(h);
+    }
+
+    /// <summary>The memory and disk pairs: how often each hit a limit in your games, and how they are now.</summary>
+    private void MemDiskCards(HwLimitsData? h)
+    {
+        double? F(string k) => h?.Fig(k);
+        string Gb(double? v) => $"{Palette.Num(v, 1)} GB";
+        var since = h?.MemSince is { } sn && sn > _sum.From ? $"Medido desde el {Fmt.ShortDate(sn)}: las partidas de antes no lo tienen." : "";
+        string Join(params string[] parts) => string.Join(" ", parts.Where(p => p != ""));
+        static FrameworkElement Bar(string name, string figures, double? frac, Color tone, int k, string tip) =>
+            SessionView.CauseRow(name, figures, Math.Clamp(frac ?? 0, 0, 1), double.NaN, tone, k * 0.05, [name, tip]);
+
+        // ---- memory: its limits in your games
+        int M(int code) => h?.Mem.GetValueOrDefault(HwParts.MemKeys[code]) ?? 0;
+        _memLimCard.Meta = h is { MemSeconds: > 0 } ? $"{Ui.Duration(h.MemSeconds / 60.0)} de juego" : "";
+        var memFoot = new List<string>();
+        if (F("ram_used") is { } ru) memFoot.Add($"RAM en uso, {Gb(ru)} de media y {Gb(F("ram_used_max"))} como mucho.");
+        if (F("hard_faults_max") is { } hm) memFoot.Add($"Fallos duros: {Palette.Num(F("hard_faults"), 0)}/s de media, picos de {Palette.Num(hm, 0)}/s.");
+        CardBody(_memLimCard, HwParts.Rows(HwParts.MemLimits, M, "del tiempo de juego", _ => h?.MemSeconds ?? 0),
+            h is null ? "" : Join(memFoot.Count == 0 ? "Sin partidas medidas así en este periodo." : string.Join(" ", memFoot), since));
+
+        // ---- memory and the paging file as they are, with the period's peaks
+        var pfSize = h?.PageFiles.Sum(f => f.Size) ?? 0;
+        var rows = new StackPanel();
+        var total = h?.RamTotal;
+        rows.Children.Add(Bar("RAM en uso, el máximo", F("ram_used_max") is { } rm && total is > 0 ? $"{Gb(rm)} de {Palette.Num(total, 0)}" : "—", F("ram_used_max") / total, Palette.Ram, 0,
+            "Lo más que llegó a usarse de la RAM en tus partidas del periodo."));
+        rows.Children.Add(Bar("Comprometida, el máximo", F("commit_max") is { } cm ? $"{Gb(cm)} de {Gb(F("commit_limit") ?? h?.CommitLimit)}" : "—", F("commit_max") / (F("commit_limit") ?? h?.CommitLimit), Palette.Neg, 1,
+            "La memoria pedida por los programas, contra su límite: RAM + archivo de paginación."));
+        rows.Children.Add(Bar("Archivo de paginación, en uso", pfSize > 0 ? $"{Gb(F("pf_used_max") ?? h!.PageFiles.Sum(f => f.Peak))} de {Gb(pfSize)}" : "—",
+            pfSize > 0 ? (F("pf_used_max") ?? h!.PageFiles.Sum(f => f.Peak)) / pfSize : 0, Palette.Disk, 2, "Lo más usado del archivo de paginación (sin datos de partidas, su pico desde que arrancó Windows)."));
+        rows.Children.Add(Bar("RAM del juego, el máximo", F("game_ram_max") is { } gr && total is > 0 ? $"{Gb(gr)} de {Palette.Num(total, 0)}" : "—", F("game_ram_max") / total, Palette.Ram, 3,
+            "Lo más que llegó a usar el juego, de su propia RAM."));
+        _memCard.Meta = h?.PageFileMode switch { "auto" or "system" => "paginación automática", "none" => "sin paginación", { } m when m.StartsWith("custom:", StringComparison.Ordinal) => "paginación fija", _ => "" };
+        CardBody(_memCard, rows, h is null ? "" : Join(HwParts.PageFileText(h.PageFileMode, h.PageFiles, F("commit_max"), F("commit_limit") ?? h.CommitLimit),
+            h.Compressed is > 0.05 ? $"Ahora Windows comprime {Gb(h.Compressed)} para que quepa más." : ""));
+
+        // ---- disk: its limits in your games
+        int D(int code) => h?.Disk.GetValueOrDefault(HwParts.DiskKeys[code]) ?? 0;
+        _diskLimCard.Meta = h is { DiskSeconds: > 0 } ? $"{Ui.Duration(h.DiskSeconds / 60.0)} de juego" : "";
+        var diskFoot = new List<string>();
+        if (F("disk_lat") is { } dl) diskFoot.Add($"Latencia, {Palette.Num(dl, 1)} ms de media y {Palette.Num(F("disk_lat_max"), 0)} como mucho.");
+        if (F("disk_read_max") is { } dr) diskFoot.Add($"Lectura máxima, {Palette.Num(dr, 0)} MB/s.");
+        CardBody(_diskLimCard, HwParts.Rows(HwParts.DiskLimits, D, "del tiempo de juego", _ => h?.DiskSeconds ?? 0),
+            h is null ? "" : Join(diskFoot.Count == 0 ? "Sin partidas medidas así en este periodo." : string.Join(" ", diskFoot), since));
+
+        // ---- the disk as it is
+        var drows = new StackPanel();
+        double? used = h is { DiskTotal: > 0, DiskFree: { } fr } ? h.DiskTotal - fr : null;
+        drows.Children.Add(Bar("Espacio ocupado", used is { } us ? $"{Palette.Num(us, 0)} de {Palette.Num(h!.DiskTotal, 0)} GB" : "—", used / h?.DiskTotal, Palette.Disk, 0,
+            "Un SSD casi lleno escribe más lento: mejor dejar libre un 10 % o más."));
+        drows.Children.Add(Bar("Vida gastada", h?.DiskLife is { } life ? $"{Palette.Num(100 - life, 0)} %" : "—", h?.DiskLife is { } l2 ? (100 - l2) / 100 : 0, Palette.Warn, 1,
+            "Según el propio disco (SMART): cuánto de su vida de escritura ha gastado."));
+        var tmax = F("disk_temp_max") ?? h?.DiskTemp;
+        drows.Children.Add(Bar("Temperatura, el máximo", tmax is { } tm ? $"{Palette.Num(tm, 0)}{(h?.DiskTempWarn is { } w ? $" de {Palette.Num(w, 0)}" : "")} °C" : "—", tmax / (h?.DiskTempWarn ?? 85), Palette.Neg, 2,
+            "Contra la temperatura a la que el propio disco avisa: cerca de ella, se frena."));
+        drows.Children.Add(Bar("Actividad media en partida", F("disk_busy") is { } db ? $"{Palette.Num(db, 0)} %" : "—", F("disk_busy") / 100, Palette.Disk, 3,
+            "La parte de cada segundo que estuvo trabajando mientras jugabas."));
+        _diskCard.Meta = string.Join(" · ", new[] { h?.DiskKind, h?.DiskLetters }.Where(x => !string.IsNullOrEmpty(x)));
+        var info = new List<string>();
+        if (h?.DiskName is { } dn) info.Add($"{dn}.");
+        if (h?.DiskWritten is { } wr) info.Add($"{Palette.Num(wr, 1)} TB escritos en su vida.");
+        if (h?.DiskHours is { } hr) info.Add($"{Palette.Num(hr, 0)} horas encendido.");
+        CardBody(_diskCard, drows, h is null ? "" : info.Count == 0 ? "Sin datos de salud del disco (SMART)." : string.Join(" ", info));
+    }
+
     private async void StutterCards()
     {
         var gen = ++_stutterGen;
@@ -396,9 +588,11 @@ public sealed class AnalysisView : Page
 
     private static void CardBody(Card card, StackPanel rows, string foot)
     {
-        var st = new StackPanel();
+        // the footnote at the bottom of the card: twin cards of a row (as tall as each other) line theirs up
+        var st = new DockPanel { LastChildFill = false };
+        if (foot != "") { var f = Label(foot, 13); f.TextWrapping = TextWrapping.Wrap; f.Margin = new Thickness(0, 6, 0, 0); DockPanel.SetDock(f, Dock.Bottom); st.Children.Add(f); }
+        DockPanel.SetDock(rows, Dock.Top);
         st.Children.Add(rows);
-        if (foot != "") { var f = Label(foot, 13); f.TextWrapping = TextWrapping.Wrap; f.Margin = new Thickness(0, 6, 0, 0); st.Children.Add(f); }
         card.Body.Children.Clear();
         card.Body.Children.Add(st);
     }

@@ -34,6 +34,10 @@ public abstract class Page : Grid
     protected readonly TextBlock H1 = new() { FontSize = 26, FontFamily = Palette.Sans, FontWeight = FontWeights.Bold, Foreground = Palette.Brush(Palette.Text), VerticalAlignment = VerticalAlignment.Center };
     protected readonly SwapText Subline = new(0, 6, 0.28) { FontSize = 14, Foreground = Palette.Brush(Palette.Soft), FontFamily = Palette.Sans, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(14, 0, 0, 0) };
     private readonly List<Card> _cards = [];
+    private readonly Border _backBtn;
+
+    /// <summary>There is a screen behind this one: the arrow shows (not on the tabs' own pages, opened afresh).</summary>
+    public bool CanGoBack { set => _backBtn.Visibility = value ? Visibility.Visible : Visibility.Collapsed; }
     private readonly DockPanel _head;
     private double _width;
     private bool _entered;
@@ -47,11 +51,22 @@ public abstract class Page : Grid
         // One row, exactly as the live view's: the tabs stay in the same place on every page.
         var head = _head = new DockPanel { LastChildFill = true, Height = 32, Margin = new Thickness(0, 0, 0, 16) };
         var mark = new MarkView { Width = 30, Height = 30, Margin = new Thickness(0, 0, 14, 0), VerticalAlignment = VerticalAlignment.Center };
+        // the back arrow, first, when there is a screen to go back to (Esc and the mouse's back button do the same)
+        var arrow = Icons.Stroke(Icons.Back, Palette.Soft, 14);
+        arrow.HorizontalAlignment = HorizontalAlignment.Center;
+        var back = _backBtn = new Border
+        {
+            Width = 32, Height = 32, CornerRadius = new CornerRadius(8), Margin = new Thickness(0, 0, 12, 0), VerticalAlignment = VerticalAlignment.Center,
+            BorderBrush = Palette.Brush(Palette.Muted, 0.25), BorderThickness = new Thickness(1), Background = Brushes.Transparent, Child = arrow, ToolTip = "Volver (Esc)",
+        };
+        back.MouseEnter += (_, _) => { back.Background = Palette.Brush(Palette.Muted, 0.12); arrow.Stroke = Palette.Brush(Palette.Text); };
+        back.MouseLeave += (_, _) => { back.Background = Brushes.Transparent; arrow.Stroke = Palette.Brush(Palette.Soft); };
+        Press.Click(back, nav.Back);
         HeadLeft.Children.Add(H1);
         HeadRight.Children.Add(TabsSlot);
-        DockPanel.SetDock(mark, Dock.Left); DockPanel.SetDock(HeadLeft, Dock.Left); DockPanel.SetDock(HeadRight, Dock.Right);
+        DockPanel.SetDock(back, Dock.Left); DockPanel.SetDock(mark, Dock.Left); DockPanel.SetDock(HeadLeft, Dock.Left); DockPanel.SetDock(HeadRight, Dock.Right);
         HeadRight.Margin = new Thickness(0, -6, 0, -6); // controls up to 44 px tall overhang the row, as the tabs do in the live view
-        head.Children.Add(mark); head.Children.Add(HeadLeft); head.Children.Add(HeadRight); head.Children.Add(Subline);
+        head.Children.Add(back); head.Children.Add(mark); head.Children.Add(HeadLeft); head.Children.Add(HeadRight); head.Children.Add(Subline);
         Children.Add(head);
         SetRow(Scroll, 1);
         Scroll.Content = Body;
@@ -202,7 +217,9 @@ public sealed class SessionTable : StackPanel
     private readonly Action<SessionRow> _open;
     private readonly long? _highlight;
 
-    public SessionTable(IEnumerable<SessionRow> rows, Action<SessionRow> open, long? highlight = null, int stagger = 12)
+    /// <summary><paramref name="highlight"/>: a row shown lit; with <paramref name="tag"/> it also carries that label and
+    /// is not a link (the session already chosen, in «Comparar»).</summary>
+    public SessionTable(IEnumerable<SessionRow> rows, Action<SessionRow> open, long? highlight = null, int stagger = 12, string? tag = null)
     {
         _open = open; _highlight = highlight;
         Children.Add(Row(Cols.Select(c => (UIElement)Cell(c.Head, c.Right, Palette.Muted, 12, Palette.SansMedium)).ToArray(), 38, null, false));
@@ -214,6 +231,14 @@ public sealed class SessionTable : StackPanel
             game.Children.Add(new GameChip(g));
             var name = Cell(g.Name, false, Palette.Text); name.Margin = new Thickness(8, 0, 0, 0);
             game.Children.Add(name);
+            var chosen = s.Id == _highlight && tag is not null;
+            if (chosen)
+                game.Children.Add(new Border
+                {
+                    Margin = new Thickness(10, 0, 0, 0), Padding = new Thickness(8, 1, 8, 2), CornerRadius = new CornerRadius(9), VerticalAlignment = VerticalAlignment.Center,
+                    Background = Palette.Brush(g.Color, 0.18), BorderBrush = Palette.Brush(g.Color, 0.55), BorderThickness = new Thickness(1),
+                    Child = new TextBlock { Text = tag, FontSize = 11.5, FontFamily = Palette.SansMedium, Foreground = Palette.Brush(Palette.Text) },
+                });
             var start = new TextBlock { VerticalAlignment = VerticalAlignment.Center, FontFamily = Palette.Mono, FontSize = 13.5, Foreground = Palette.Brush(Palette.Soft) };
             start.Inlines.Add(new System.Windows.Documents.Run(Fmt.IsoDate(s.Start) + " "));
             start.Inlines.Add(new System.Windows.Documents.Run(Fmt.Clock(s.Start)) { Foreground = Palette.Brush(Palette.Muted), FontSize = 12.5 });
@@ -225,7 +250,7 @@ public sealed class SessionTable : StackPanel
             };
             var row = Row(cells, 44, g.Color, true, s.Id == _highlight);
             var row0 = s;
-            Press.Click(row, () => _open(row0));
+            if (!chosen) Press.Click(row, () => _open(row0));
             if (i < stagger) Slide(row, i * 0.025);
             Children.Add(row);
             i++;

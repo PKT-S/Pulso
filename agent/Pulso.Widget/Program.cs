@@ -80,6 +80,8 @@ public sealed class Settings
     public bool ClickThrough { get; set; }
     /// <summary>Placed on a half or an edge third: maximised windows keep to the rest of the screen (an app bar).</summary>
     public bool MakeRoom { get; set; } = true;
+    /// <summary>«Minimizar» puts it among the hidden icons by the clock instead of on the taskbar.</summary>
+    public bool MinimizeToTray { get; set; }
     /// <summary>The screen edge it was placed on (0 left, 1 top, 2 right, 3 bottom), or null when it floats.</summary>
     public int? Dock { get; set; }
     /// <summary>Settings format: 2 moved the CPU's 88 °C limit (no longer offered) to 90.</summary>
@@ -90,7 +92,7 @@ public sealed class Settings
     public string? WeeklyDone { get; set; }
     /// <summary>Which motherboard header is the CPU cooler's fans: null picks by itself, "pump" shows the pump alone.</summary>
     public string? CpuFan { get; set; }
-    /// <summary>Once a day, ask GitHub whether there is a newer release (Updates.cs).</summary>
+    /// <summary>Every 12 hours, ask GitHub whether there is a newer release (Updates.cs).</summary>
     public bool UpdateCheck { get; set; } = true;
     /// <summary>The version whose card was answered «Ahora no»: not shown again (Ajustes keeps its link).</summary>
     public string? UpdateSkip { get; set; }

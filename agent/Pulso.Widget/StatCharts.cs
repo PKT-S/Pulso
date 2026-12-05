@@ -221,12 +221,20 @@ public sealed class TimeChart : Grid
     public Func<int, string[]>? Tip { get; set; }
     public event Action<double>? Seek;
 
-    public TimeChart(double height)
+    /// <summary>A new height (a page that fills the window with its charts).</summary>
+    public void Resize(double height)
     {
         Height = height;
+        foreach (var r in new[] { _cursor, _cursorGlow, _hover }) r.Height = Math.Max(0, height - Tp - B);
+        _plot.InvalidateVisual();
+    }
+
+    public TimeChart(double height)
+    {
         _plot = new Plot { CacheMode = new BitmapCache { SnapsToDevicePixels = false } };
         Children.Add(_plot); Children.Add(_hover); Children.Add(_cursorGlow); Children.Add(_cursor);
-        foreach (var r in new[] { _cursor, _cursorGlow, _hover }) { r.VerticalAlignment = VerticalAlignment.Top; r.Margin = new Thickness(0, Tp, 0, 0); r.Height = Math.Max(0, height - Tp - B); }
+        foreach (var r in new[] { _cursor, _cursorGlow, _hover }) { r.VerticalAlignment = VerticalAlignment.Top; r.Margin = new Thickness(0, Tp, 0, 0); }
+        Resize(height);
         Background = Brushes.Transparent;
         Cursor = Cursors.Hand;
         MouseMove += (_, e) => MoveHover(e.GetPosition(this));
@@ -248,9 +256,18 @@ public sealed class TimeChart : Grid
         _plot.T = t; _plot.Total = Math.Max(1, total); _plot.Lines = lines.ToList(); _plot.Min = min; _plot.Max = max;
         _plot.Step = step.Value; _plot.Unit = unit;
         _plot.Dots = dots?.ToList() ?? []; _plot.Marks = marks?.ToList() ?? [];
+        _plot.Shade = [];
         _plot.InvalidateVisual();
         PlaceCursor();
     }
+
+    /// <summary>How the time axis and tooltips name a moment (seconds from the start); by default «mm:ss» into the session.</summary>
+    public Func<double, string>? XLabel { set { _plot.XLabel = value; _plot.InvalidateVisual(); } }
+
+    /// <summary>Stretches (s) shaded behind the lines and labelled «fuera»: time out of the game, which does not count.</summary>
+    public List<(double From, double To)> Shade { set { _plot.Shade = value; _plot.InvalidateVisual(); } }
+    /// <summary>The word over each shaded stretch («fuera» by default) and its colour.</summary>
+    public (string Text, Color C) ShadeLabel { set { _plot.ShadeText = value.Text; _plot.ShadeC = value.C; _plot.InvalidateVisual(); } }
 
     public double CacheScale { set { if (_plot.CacheMode is BitmapCache c && Math.Abs(c.RenderAtScale - value) > 0.01) c.RenderAtScale = value; } }
 
@@ -285,6 +302,10 @@ public sealed class TimeChart : Grid
         public List<Line> Lines = [];
         public List<Dot> Dots = [];
         public List<double> Marks = [];
+        public List<(double From, double To)> Shade = [];
+        public Func<double, string>? XLabel;
+        public string ShadeText = "fuera";
+        public Color ShadeC = Palette.Muted;
 
         public double X(double t, double w) => L + (w - L - R) * Math.Clamp(t / Total, 0, 1);
         public double TimeAt(double x) => Math.Clamp((x - L) / Math.Max(1, ActualWidth - L - R), 0, 1) * Total;
@@ -294,6 +315,13 @@ public sealed class TimeChart : Grid
         {
             double W = ActualWidth, H = ActualHeight;
             if (W < 80 || T.Length == 0) return;
+            foreach (var (from, to) in Shade)
+            {
+                double x0 = X(from, W), x1 = Math.Max(X(to, W), x0 + 2);
+                dc.DrawRectangle(Palette.Brush(ShadeC, 0.13), null, new Rect(x0, Tp, x1 - x0, Math.Max(0, H - Tp - B)));
+                var lab = Draw.Text(this, ShadeText, 10.5, ShadeC, Palette.Sans);
+                if (x1 - x0 >= lab.Width + 8) dc.DrawText(lab, new Point((x0 + x1 - lab.Width) / 2, Tp + 3));
+            }
             for (var v = Min; v <= Max + 1e-6; v += Step)
             {
                 var y = Math.Round(Y(v)) + 0.5;
@@ -303,12 +331,12 @@ public sealed class TimeChart : Grid
             }
             dc.DrawLine(Draw.Pen(Palette.Hex("#34343d"), 1), new Point(L, H - B + 0.5), new Point(W - R, H - B + 0.5));
             // x axis: about six times, rounded to whole minutes
-            double[] steps = [30, 60, 120, 300, 600, 900, 1200, 1800, 3600];
-            var st = steps.FirstOrDefault(s => Total / s <= 6, 7200);
+            double[] steps = [10, 15, 30, 60, 120, 300, 600, 900, 1200, 1800, 3600, 7200, 10800, 14400];
+            var st = steps.FirstOrDefault(s => Total / s <= 6, 21600);
             double lastRight = -1;
             for (var s = 0.0; s <= Total + 0.1; s += st)
             {
-                var lab = Draw.Text(this, Fmt.Mmss(s), 11, Palette.Muted, Palette.Mono);
+                var lab = Draw.Text(this, (XLabel ?? Fmt.Mmss)(s), 11, Palette.Muted, Palette.Mono);
                 var x = X(s, W) - lab.Width / 2;
                 if (x < lastRight + 6 || x + lab.Width > W) continue;
                 dc.DrawText(lab, new Point(x, H - B + 5)); lastRight = x + lab.Width;
