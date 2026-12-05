@@ -297,7 +297,8 @@ public sealed partial class NetworkMonitor : BackgroundService
     // bytes each program sent and received since the last TakeTraffic (only with ETW, i.e. elevated)
     private readonly object _bytesLock = new();
     private Dictionary<int, (long Down, long Up)> _bytes = [];
-    private readonly Dictionary<int, string> _names = [];
+    // a program's name by PID and start time: Windows reuses PIDs, so a name is only kept for the same process
+    private readonly Dictionary<int, (string Name, long Start)> _names = [];
     private long _bytesSince = Environment.TickCount64;
 
     private void Count(int pid, int size, bool up)
@@ -320,11 +321,18 @@ public sealed partial class NetworkMonitor : BackgroundService
         var list = new List<(string, double, double)>();
         foreach (var (pid, (down, up)) in b)
         {
-            if (!_names.TryGetValue(pid, out var name))
+            var start = Games.Win32.StartTime(pid);
+            string name;
+            if (start is { } st && _names.TryGetValue(pid, out var known) && known.Start == st) name = known.Name;
+            else
             {
                 try { using var p = System.Diagnostics.Process.GetProcessById(pid); name = p.ProcessName; } catch { name = $"pid {pid}"; }
-                if (_names.Count > 2000) _names.Clear();
-                _names[pid] = name;
+                if (start is { } s0)
+                {
+                    if (_names.Count > 2000) _names.Clear();
+                    _names[pid] = (name, s0);
+                }
+                else _names.Remove(pid); // cannot tell which process it is: asked again next time
             }
             list.Add((name, Math.Round(down * 8 / 1e6 / secs, 2), Math.Round(up * 8 / 1e6 / secs, 2)));
         }

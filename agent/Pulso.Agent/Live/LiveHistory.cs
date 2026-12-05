@@ -113,7 +113,15 @@ public sealed class LiveHistory
                 foreach (var (t, v) in rows) exec("INSERT OR REPLACE INTO history(t, v) VALUES ($t, $v)", [("$t", t), ("$v", Encode(v))]);
             });
         }
-        catch { lock (_lock) _pending.InsertRange(0, rows); }
+        catch
+        {
+            // kept for the next try, but at most an hour: with the database failing for good, the oldest go
+            lock (_lock)
+            {
+                _pending.InsertRange(0, rows);
+                if (_pending.Count > MemoryS) _pending.RemoveRange(0, _pending.Count - MemoryS);
+            }
+        }
     }
 
     private static byte[] Encode(float[] v)
