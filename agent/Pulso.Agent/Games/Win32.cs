@@ -66,6 +66,18 @@ internal static partial class Win32
         finally { CloseHandle(h); }
     }
 
+    [LibraryImport("kernel32.dll")] [return: MarshalAs(UnmanagedType.Bool)] private static partial bool GetProcessTimes(IntPtr process, out long creation, out long exit, out long kernel, out long user);
+
+    /// <summary>When the process started (FILETIME), or null when it cannot be asked. With the PID it names one
+    /// process: Windows reuses PIDs, never the pair.</summary>
+    public static long? StartTime(int pid)
+    {
+        var h = OpenProcess(QueryLimited, false, (uint)pid);
+        if (h == IntPtr.Zero) return null;
+        try { return GetProcessTimes(h, out var created, out _, out _, out _) ? created : null; }
+        finally { CloseHandle(h); }
+    }
+
     public static bool IsAlive(int pid)
     {
         var h = OpenProcess(QueryLimited, false, (uint)pid);

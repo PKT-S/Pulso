@@ -96,6 +96,7 @@ public sealed partial class WidgetWindow : Window
 
         BuildShell();
         BuildPieces();
+        InitMinimize();
         ContextMenu = BuildMenu();
         HookMouse();
 
@@ -114,6 +115,7 @@ public sealed partial class WidgetWindow : Window
         // Some games push other windows down: stay on top when anything else takes the foreground.
         Deactivated += (_, _) => { if (_set.Topmost && !_interactive) { Topmost = false; Topmost = true; } };
         Closing += (_, _) => { _cts.Cancel(); Undock(false); if (!_preview) Save(); };
+        Closed += (_, _) => ForgetTray();
     }
 
     // ------------------------------------------------------------------ building
@@ -303,7 +305,7 @@ public sealed partial class WidgetWindow : Window
             if (!wasFull)
             {
                 foreach (var el in new FrameworkElement[] { _mark, _titleBlock, _fpsLabel, _fpsWrap, _pill, _low1, _low01, _ft, _chart, _framesCard, _gpuCard, _cpuCard, _ramCard, _netCard,
-                             _gpuTemp, _gpuLoad, _cpuTemp, _cpuLoad, _ram, _ping })
+                             _gpuTemp, _gpuLoad, _cpuTemp, _cpuLoad, _ram, _ping, _minBtn })
                     Detach(el);
                 _root.Children.Clear(); _root.RowDefinitions.Clear(); _root.ColumnDefinitions.Clear();
                 _root.Margin = new Thickness(0);
@@ -341,7 +343,7 @@ public sealed partial class WidgetWindow : Window
 
         // Everything is re-placed: take the pieces out of their old containers first.
         foreach (var el in new FrameworkElement[] { _mark, _titleBlock, _fpsLabel, _fpsWrap, _pill, _low1, _low01, _ft, _chart, _framesCard, _gpuCard, _cpuCard, _ramCard, _netCard,
-                     _gpuTemp, _gpuLoad, _cpuTemp, _cpuLoad, _ram, _ping })
+                     _gpuTemp, _gpuLoad, _cpuTemp, _cpuLoad, _ram, _ping, _minBtn })
         {
             Detach(el);
             if (el.Clip == BarLayout.Hidden) el.Clip = null;
@@ -380,7 +382,9 @@ public sealed partial class WidgetWindow : Window
         {
             var d = new DockPanel { LastChildFill = true, Margin = new Thickness(2 * s, 0, 0, gap) };
             DockPanel.SetDock(_mark, Dock.Left);
-            d.Children.Add(_mark); d.Children.Add(_titleBlock);
+            var min = MinButton(s, new Thickness(10 * s, 0, 0, 0));
+            DockPanel.SetDock(min, Dock.Right);
+            d.Children.Add(_mark); d.Children.Add(min); d.Children.Add(_titleBlock);
             return d;
         }
         StackPanel FpsBlock(bool label)
@@ -421,13 +425,17 @@ public sealed partial class WidgetWindow : Window
                 _chart.Margin = new Thickness(6 * s, 4 * s, 12 * s, 4 * s);
                 _bar = new BarLayout(_mark, fps, figs, _chart, [_gpuTemp, _gpuLoad, _cpuTemp, _cpuLoad, _ram, _ping],
                     [_gpuTemp, _cpuTemp, _ram, _ping, _gpuLoad, _cpuLoad], 100 * s) { ChartOn = _last?.Game is not null };
+                Col(Star()); Col(auto);
                 Put(_root, _bar, 0, 0);
+                Put(_root, MinButton(s, new Thickness(8 * s, 0, 0, 0)), 0, 1);
                 break;
             }
             case Mode.Band:
             {
                 // Very wide and low: one row of cards, the frames first (FPS, verdict and lows; no room for the chart).
                 foreach (var v in new[] { 2.5, 2.2, 2.2, 1.2, 1.2 }) Col(Star(v));
+                Col(auto);
+                Put(_root, MinButton(s, new Thickness(gap, 0, 0, 0), VerticalAlignment.Top), 0, 5);
                 _framesCard.Body.Children.Add(FramesBand());
                 _framesCard.Margin = Gap(r: 1);
                 _gpuCard.Margin = Gap(r: 1); _cpuCard.Margin = Gap(r: 1); _ramCard.Margin = Gap(r: 1); _netCard.Margin = new Thickness(0);

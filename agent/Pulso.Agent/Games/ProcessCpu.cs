@@ -34,10 +34,20 @@ public sealed unsafe partial class ProcessCpu : IDisposable
     /// <summary>The busiest other program in the last interval.</summary>
     public (string Name, double PctOfCore)? Top { get; private set; }
 
+    /// <summary>Every program's share of one core in the last interval (≥ 1 %).</summary>
+    public IReadOnlyDictionary<string, float> Last { get; private set; } = new Dictionary<string, float>();
+
     /// <summary>Called with every program seen in each scan (pid, name), for the experiment that moves apps.</summary>
     public event Action<IReadOnlyList<(int Pid, string Name)>>? Scanned;
 
     public ProcessCpu() => _buf = (byte*)NativeMemory.Alloc((nuint)_bufLen);
+
+    /// <summary>Also each program's memory and I/O (for the process log; the stutters' scan leaves it off).</summary>
+    public bool MemoryAndIo { get; init; }
+    /// <summary>Per program, from the last scan: private RAM and committed memory (GB), and its reads and writes (MB/s;
+    /// every file read and write, the ones served from the cache too).</summary>
+    public IReadOnlyDictionary<string, (float Ram, float Commit, float Read, float Write)> LastMemIo { get; private set; } = new Dictionary<string, (float, float, float, float)>();
+    private Dictionary<long, (long R, long W)> _lastIo = [];
 
     public void Reset()
     {
@@ -62,6 +72,8 @@ public sealed unsafe partial class ProcessCpu : IDisposable
         var pct = new Dictionary<string, float>(StringComparer.OrdinalIgnoreCase);
         var seen = new List<(int, string)>(_last.Count + 16);
         var dt = _lastQpc > 0 ? (now - _lastQpc) / (double)Stopwatch.Frequency : 0;
+        var mem = MemoryAndIo ? new Dictionary<string, (float, float, float, float)>(StringComparer.OrdinalIgnoreCase) : null;
+        var io = MemoryAndIo ? new Dictionary<long, (long, long)>(_lastIo.Count + 16) : null;
         for (var p = _buf; ;)
         {
             // SYSTEM_PROCESS_INFORMATION (x64): NextEntryOffset 0, CreateTime 32, UserTime 40, KernelTime 48,
@@ -83,6 +95,21 @@ public sealed unsafe partial class ProcessCpu : IDisposable
                 }
                 cur[key] = (cpu, name);
                 seen.Add((pid, name));
+                if (mem is not null && !Skip.Contains(name))
+                {
+                    // WorkingSetPrivateSize 8, PagefileUsage (private commit) 0xB8, ReadTransferCount 0xE8, WriteTransferCount 0xF0
+                    const double Gb = 1024.0 * 1024 * 1024;
+                    long rd = *(long*)(p + 0xE8), wr = *(long*)(p + 0xF0);
+                    io![key] = (rd, wr);
+                    float r = 0, w = 0;
+                    if (dt > 0 && _lastIo.TryGetValue(key, out var pio) && rd >= pio.R && wr >= pio.W)
+                    {
+                        r = (float)((rd - pio.R) / 1e6 / dt);
+                        w = (float)((wr - pio.W) / 1e6 / dt);
+                    }
+                    var m = mem.GetValueOrDefault(name);
+                    mem[name] = (m.Item1 + (float)(*(long*)(p + 8) / Gb), m.Item2 + (float)(*(nuint*)(p + 0xB8) / Gb), m.Item3 + r, m.Item4 + w);
+                }
                 if (dt > 0 && prev.Name is not null && !Skip.Contains(name))
                 {
                     var v = (float)((cpu - prev.Cpu) / 1e7 / dt * 100); // % of one core
@@ -93,11 +120,13 @@ public sealed unsafe partial class ProcessCpu : IDisposable
             p += next;
         }
         var from = _lastQpc;
+        if (mem is not null) { LastMemIo = mem; _lastIo = io!; }
         _last = cur;
         _lastQpc = now;
         if (dt <= 0) return;
         var top = pct.Count > 0 ? pct.MaxBy(kv => kv.Value) : default;
         Top = pct.Count > 0 ? (top.Key, Math.Round(top.Value)) : null;
+        Last = pct;
         lock (_lock)
         {
             _recent.Enqueue(new Sample(from, now, pct));

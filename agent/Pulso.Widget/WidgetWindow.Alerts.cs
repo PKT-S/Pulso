@@ -21,19 +21,20 @@ public sealed partial class WidgetWindow
     // ---- a newer version (Updates.cs)
     private readonly DateTime _openedAt = DateTime.Now;
     private DateTime _updateAsked = DateTime.MinValue;
-    private bool _updateAsking, _updateShown;
+    private bool _updateAsking;
+    private string? _updateShown; // the version the card told of: a newer one released meanwhile is told too
     private UpdateCard? _updateCard;
     public (string Tag, DateTime? Published)? NewerVersion { get; private set; }
 
-    /// <summary>Asks a minute after opening and then twice a day; tells once per run, out of a game, unless that
-    /// version was answered «Ahora no».</summary>
+    /// <summary>Asks a minute after opening and then twice a day; tells of each version once per run, out of a game,
+    /// unless it was answered «Ahora no».</summary>
     private void WatchUpdates(Snapshot s)
     {
         // Test aid: PULSO_WIDGET_DEMO_UPDATE=v1.0.1 with a demo shows the card at once (nothing is asked to GitHub).
         if (Program.Demo)
         {
-            if (!_updateShown && Environment.GetEnvironmentVariable("PULSO_WIDGET_DEMO_UPDATE") is { Length: > 0 } demo && s.Game is null)
-            { _updateShown = true; ShowUpdate(demo, DateTime.Now.AddDays(-1), "v1.0.0"); }
+            if (Environment.GetEnvironmentVariable("PULSO_WIDGET_DEMO_UPDATE") is { Length: > 0 } demo && demo != _updateShown && s.Game is null)
+            { _updateShown = demo; ShowUpdate(demo, DateTime.Now.AddDays(-1), "v1.0.0"); }
             return;
         }
         if (Updates.Installed is null || !_set.UpdateCheck) return;
@@ -43,7 +44,7 @@ public sealed partial class WidgetWindow
             _updateAsking = true;
             _ = AskUpdates();
         }
-        if (NewerVersion is { } n && !_updateShown && s.Game is null && n.Tag != _set.UpdateSkip) { _updateShown = true; ShowUpdate(n.Tag, n.Published, Updates.Installed); }
+        if (NewerVersion is { } n && n.Tag != _updateShown && s.Game is null && n.Tag != _set.UpdateSkip) { _updateShown = n.Tag; ShowUpdate(n.Tag, n.Published, Updates.Installed); }
     }
 
     private async Task AskUpdates()
@@ -181,7 +182,7 @@ public sealed partial class WidgetWindow
             _analysis = null; // its figures are out of date
             var s = last;
             var (text, tone) = Summary(s);
-            _toast.Show(text, tone, 20, "Ver diagnóstico", () => { _back.Clear(); EnsureFull(); Session(s); });
+            _toast.Show(text, tone, 20, "Ver diagnóstico", () => Session(s));
             return;
         }
     }

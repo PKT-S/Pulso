@@ -71,6 +71,16 @@ public sealed class Db : IDisposable
         // The game server's and the internet's pings each on its own (2026-11-29), to tell the server's lag from the line's.
         AddColumn("samples", "srv_ping", "REAL");
         AddColumn("samples", "inet_ping", "REAL");
+        // Time out of the game (alt-tab, the Start menu, another window in front) (2026-12-05): 1 on those seconds, whose
+        // FPS is not kept, and the session's total. Null on older sessions: not known.
+        AddColumn("samples", "away", "INTEGER");
+        AddColumn("sessions", "away_s", "REAL");
+        // what held the hardware back, each second (Live.HwLimits)
+        foreach (var (c, t) in new[] { ("gpu_limit", "INTEGER"), ("bound", "INTEGER"), ("core_max", "REAL"), ("cpu_clock", "REAL"), ("gpu_clock", "REAL"), ("dpc_long", "REAL") })
+            AddColumn("samples", c, t);
+        // memory and disk, each second (Análisis «Memoria» and «Disco»)
+        foreach (var c in new[] { "mem_commit", "mem_limit", "hard_faults", "pf_used", "disk_busy", "disk_lat", "disk_queue", "disk_temp", "disk_read" })
+            AddColumn("samples", c, "REAL");
         Exec("""
             UPDATE sessions SET gpu_hot = COALESCE((SELECT AVG(sa.gpu_temp) FROM samples sa WHERE sa.session_id = sessions.id AND sa.gpu_load >= 90 AND sa.gpu_temp IS NOT NULL), -1),
                                 cpu_hot = COALESCE((SELECT AVG(sa.cpu_temp) FROM samples sa WHERE sa.session_id = sessions.id AND sa.gpu_load >= 90 AND sa.cpu_temp IS NOT NULL), -1)
@@ -93,7 +103,7 @@ public sealed class Db : IDisposable
             """);
     }
 
-    private void AddColumn(string table, string column, string type)
+    public void AddColumn(string table, string column, string type)
     {
         var cols = Query($"PRAGMA table_info({table})", r => r.GetString(1));
         if (!cols.Contains(column, StringComparer.OrdinalIgnoreCase)) Exec($"ALTER TABLE {table} ADD COLUMN {column} {type}");

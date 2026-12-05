@@ -127,6 +127,9 @@ public sealed class FullView : Grid
         }
     }
 
+    /// <summary>A card's title was clicked: its detail page.</summary>
+    public event Action<DetailView.Area>? Open;
+
     public FullView()
     {
         _fpsRoll = new Roller(0, t => _fps.Text = t);
@@ -138,6 +141,9 @@ public sealed class FullView : Grid
         Children.Add(_cards);
         BuildFrametime(); BuildWhy(); BuildNet(); BuildGpu(); BuildCpu(); BuildRam(); BuildDisk();
         foreach (var c in Cards) c.ClipToBounds = true;
+        foreach (var (card, area) in new[] { (_ft, DetailView.Area.Frames), (_why, DetailView.Area.Frames), (_net, DetailView.Area.Net), (_gpu, DetailView.Area.Gpu),
+                                             (_cpu, DetailView.Area.Cpu), (_ram, DetailView.Area.Ram), (_disk, DetailView.Area.Disk) })
+            card.Link(() => Open?.Invoke(area));
     }
 
     private Card[] Cards => [_ft, _why, _net, _gpu, _cpu, _ram, _disk];

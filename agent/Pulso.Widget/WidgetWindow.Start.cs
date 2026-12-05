@@ -94,7 +94,8 @@ public sealed partial class WidgetWindow
         void Forward()
         {
             Tr("shown again");
-            if (_interactive) Activate();
+            if (_minimized || _tray) BringBack(); // back from the taskbar or the hidden icons
+            else if (_interactive) Activate();
             else { Topmost = false; Topmost = _set.Topmost; }
             if (_offline.Visibility == Visibility.Visible) StartAgent();
         }

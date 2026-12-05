@@ -11,30 +11,28 @@ public sealed class ComparePicker : Page
     public ComparePicker(INav nav, SessionRow a) : base(nav)
     {
         var g = History.Game(a.Game);
-        HeadLeft.Children.Insert(0, new Btn("Sesión", nav.Back, icon: Icons.Stroke(Icons.Back, Palette.Text, 12), height: 28) { Margin = new Thickness(0, 0, 14, 0) });
         H1.Text = "Comparar";
         Subline.Set($"Elige la sesión con la que comparar la de {g.Name} del {Fmt.ShortDate(a.Start)} a las {Fmt.Clock(a.Start)}.");
-        var same = History.Sessions.Where(s => s.Id != a.Id && s.Game == a.Game).OrderByDescending(s => s.Start).ToList();
+        // the chosen one in its place among its game's sessions, lit and labelled, so it is plain which one is compared
+        var same = History.Sessions.Where(s => s.Game == a.Game).OrderByDescending(s => s.Start).ToList();
+        if (same.All(s => s.Id != a.Id)) same.Insert(0, a);
         var other = History.Sessions.Where(s => s.Game != a.Game).OrderByDescending(s => s.Start).ToList();
-        if (same.Count > 0)
-        {
-            Body.Children.Add(SectionTitle($"Otras sesiones de {g.Name}"));
-            Body.Children.Add(Table(same, a));
-        }
+        Body.Children.Add(SectionTitle($"Sesiones de {g.Name}"));
+        Body.Children.Add(Table(same, a));
         if (other.Count > 0)
         {
             var t = SectionTitle("Otros juegos"); t.Margin = new Thickness(0, 22, 0, 14);
             Body.Children.Add(t);
             Body.Children.Add(Table(other, a));
         }
-        if (same.Count + other.Count == 0) Body.Children.Add(Label("No hay otra sesión con la que comparar todavía."));
+        if (same.Count - 1 + other.Count == 0) Body.Children.Add(Label("No hay otra sesión con la que comparar todavía."));
     }
 
     private Card Table(List<SessionRow> rows, SessionRow a)
     {
         var c = NewCard(Palette.Frames, "");
         var b = new StackPanel { Margin = new Thickness(-12, -6, -12, -4) };
-        b.Children.Add(new SessionTable(rows, s => Nav.Compare(a, s)));
+        b.Children.Add(new SessionTable(rows, s => Nav.Compare(a, s), highlight: a.Id, tag: "Elegida"));
         c.Body.Children.Add(b);
         Ui.Enter(c, 0.05);
         return c;
@@ -59,7 +57,6 @@ public sealed class CompareView : Page
     public CompareView(INav nav, SessionRow a, SessionRow b) : base(nav)
     {
         _a = a; _b = b;
-        HeadLeft.Children.Insert(0, new Btn("Sesión", nav.Back, icon: Icons.Stroke(Icons.Back, Palette.Text, 12), height: 28) { Margin = new Thickness(0, 0, 14, 0) });
         H1.Text = "Comparación";
         Subline.Set("Cargando las dos sesiones…");
         _figs = NewCard(Palette.Frames, "Cifras");
@@ -78,7 +75,7 @@ public sealed class CompareView : Page
         var k = new Kpi($"Sesión {letter}", c, v => "") { Cursor = System.Windows.Input.Cursors.Hand };
         k.Value.Text = g.Name;
         k.Value.FontFamily = Palette.Sans; k.Value.FontWeight = FontWeights.Bold; k.Value.FontSize = 22;
-        k.DeltaText = $"{Fmt.LongDate(s.Start)} · {Fmt.Clock(s.Start)} · {Ui.Duration(s.Minutes)}";
+        k.DeltaText = $"{Fmt.LongDate(s.Start)} · {Fmt.Clock(s.Start)} · {Ui.Duration(s.Minutes)}" + (s.AwayText == "" ? "" : $" ({s.AwayText})");
         Press.Click(k, () => Nav.Session(s));
         return k;
     }

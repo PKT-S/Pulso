@@ -30,6 +30,8 @@ public sealed class SessionRecorder(Db db, ILogger<SessionRecorder> log)
     private int _pclN;
     private int _pingN;
     private string? _server, _driver;
+    // seconds out of the game (alt-tab and the like), counted once each
+    private long _awayS, _awayLastT = -1;
 
     public long SessionId { get { lock (_lock) return _id; } }
     public long StartMs { get { lock (_lock) return _startMs; } }
@@ -50,6 +52,7 @@ public sealed class SessionRecorder(Db db, ILogger<SessionRecorder> log)
             Array.Clear(_hist);
             _overflow.Clear();
             _frames = 0; _ftSum = 0; _stutters = 0; _boxes = 0; _covers = 0; _chunk.Clear(); _chunkT0 = 0;
+            _awayS = 0; _awayLastT = -1;
             _gpuMax = _cpuMax = _gameRamMax = _ramMax = null; _pingSum = 0; _pingN = 0; _pclSum = 0; _pclN = 0; _server = null; _driver = driver;
         }
         log.LogInformation("Session started: {Name} ({Exe})", name, exe);
@@ -83,7 +86,7 @@ public sealed class SessionRecorder(Db db, ILogger<SessionRecorder> log)
     public void Sample(double? fps, double? ft, double? low1, double? gpuTemp, double? cpuTemp, double? gpuLoad, double? gpuPower, double? ping, string? server,
                        double? gameRam = null, double? gameHf = null, double? ramUsed = null,
                        double[]? ccdLoad = null, double? otherParked = null, int? gameCcd = null, int? cond = null, double? pcLat = null,
-                       double? serverPing = null, double? internetPing = null)
+                       double? serverPing = null, double? internetPing = null, bool away = false, Hw? hw = null)
     {
         lock (_lock)
         {
@@ -95,16 +98,23 @@ public sealed class SessionRecorder(Db db, ILogger<SessionRecorder> log)
             if (ramUsed is { } ru) _ramMax = Math.Max(_ramMax ?? ru, ru);
             if (server is not null && ping is { } p) { _pingSum += p; _pingN++; _server = server; }
             if (pcLat is { } pl) { _pclSum += pl; _pclN++; }
+            if (away && t != _awayLastT) { _awayS++; _awayLastT = t; }
             db.Exec("""
                 INSERT OR REPLACE INTO samples(session_id, t, fps, ft, low1, gpu_temp, cpu_temp, gpu_load, gpu_power, ping, game_ram, game_hf, ram_used,
-                                               ccd0_load, ccd1_load, other_parked, game_ccd, cond, pc_lat, srv_ping, inet_ping)
-                VALUES ($id, $t, $fps, $ft, $low, $gt, $ct, $gl, $gp, $ping, $gr, $hf, $ru, $c0, $c1, $op, $gc, $cond, $pcl, $sp, $ip)
+                                               ccd0_load, ccd1_load, other_parked, game_ccd, cond, pc_lat, srv_ping, inet_ping, away,
+                                               gpu_limit, bound, core_max, cpu_clock, gpu_clock, dpc_long,
+                                               mem_commit, mem_limit, hard_faults, pf_used, disk_busy, disk_lat, disk_queue, disk_temp, disk_read)
+                VALUES ($id, $t, $fps, $ft, $low, $gt, $ct, $gl, $gp, $ping, $gr, $hf, $ru, $c0, $c1, $op, $gc, $cond, $pcl, $sp, $ip, $away,
+                        $glim, $bound, $cmax, $cclk, $gclk, $dpc, $cm, $cl, $hf2, $pf, $db, $dl, $dq, $dt, $dr)
                 """,
                 ("$id", _id), ("$t", t), ("$fps", R(fps)), ("$ft", R(ft)), ("$low", R(low1)), ("$gt", R(gpuTemp)), ("$ct", R(cpuTemp)),
                 ("$gl", R(gpuLoad)), ("$gp", R(gpuPower)), ("$ping", server is null ? null : R(ping)),
                 ("$gr", R(gameRam)), ("$hf", R(gameHf)), ("$ru", R(ramUsed)),
                 ("$c0", R(ccdLoad is { Length: 2 } ? ccdLoad[0] : null)), ("$c1", R(ccdLoad is { Length: 2 } ? ccdLoad[1] : null)),
-                ("$op", R(otherParked)), ("$gc", gameCcd), ("$cond", cond), ("$pcl", R(pcLat)), ("$sp", R(serverPing)), ("$ip", R(internetPing)));
+                ("$op", R(otherParked)), ("$gc", gameCcd), ("$cond", cond), ("$pcl", R(pcLat)), ("$sp", R(serverPing)), ("$ip", R(internetPing)), ("$away", away ? 1 : 0),
+                ("$glim", hw?.GpuLimit), ("$bound", hw?.Bound), ("$cmax", R(hw?.CoreMax)), ("$cclk", R(hw?.CpuClock)), ("$gclk", R(hw?.GpuClock)), ("$dpc", R(hw?.DpcLong)),
+                ("$cm", R(hw?.Commit)), ("$cl", R(hw?.CommitLimit)), ("$hf2", R(hw?.HardFaults)), ("$pf", R(hw?.PfUsed)),
+                ("$db", R(hw?.DiskBusy)), ("$dl", R(hw?.DiskLat)), ("$dq", R(hw?.DiskQueue)), ("$dt", R(hw?.DiskTemp)), ("$dr", R(hw?.DiskRead)));
             if (_chunk.Count > 0 && t - _chunkT0 >= 10) FlushChunk(t);
         }
     }
@@ -167,6 +177,82 @@ public sealed class SessionRecorder(Db db, ILogger<SessionRecorder> log)
         }
     }
 
+    /// <summary>A second's limits: the GPU's (<see cref="Live.HwLimits"/> codes), who set the FPS, the busiest core,
+    /// the fastest core's and the GPU's clocks, the longest driver DPC/ISR (ms).</summary>
+    public sealed record Hw(int? GpuLimit, int? Bound, double? CoreMax, double? CpuClock, double? GpuClock, double? DpcLong,
+        double? Commit = null, double? CommitLimit = null, double? HardFaults = null, double? PfUsed = null,
+        double? DiskBusy = null, double? DiskLat = null, double? DiskQueue = null, double? DiskTemp = null, double? DiskRead = null);
+
+    /// <summary>
+    /// Over the games since <paramref name="fromMs"/> (one or all), in focus: who set the frame rate, the GPU's limits
+    /// under load, how often the CPU hit each of its own (a core at full, hot, clocks well under its top, a long driver
+    /// DPC), the figures behind them, and the other programs that used the CPU in those games.
+    /// </summary>
+    public HwLimitsDto HwLimits(long fromMs, string? exe, double? cpuClockMax, double? ramTotal = null)
+    {
+        var inv = System.Globalization.CultureInfo.InvariantCulture;
+        var dto = new HwLimitsDto();
+        const string where = "FROM samples x JOIN sessions s ON s.id = x.session_id WHERE s.start_ms >= $f AND ($e IS NULL OR s.exe = $e COLLATE NOCASE) AND COALESCE(x.away, 0) = 0";
+        (string, object?)[] p = [("$f", fromMs), ("$e", exe)];
+        foreach (var (e, b, n) in db.Query($"SELECT s.exe, x.bound, COUNT(*) {where} AND x.bound IS NOT NULL GROUP BY s.exe, x.bound", r => (r.GetString(0).ToLowerInvariant(), r.GetInt32(1).ToString(inv), r.GetInt32(2)), p))
+        {
+            dto.Bound[b] = dto.Bound.GetValueOrDefault(b) + n;
+            if (!dto.ByGame.TryGetValue(e, out var g)) dto.ByGame[e] = g = [];
+            g[b] = g.GetValueOrDefault(b) + n;
+        }
+        foreach (var (l, n) in db.Query($"SELECT x.gpu_limit, COUNT(*) {where} AND x.gpu_limit IS NOT NULL AND x.gpu_load >= 60 GROUP BY x.gpu_limit", r => (r.GetInt32(0).ToString(inv), r.GetInt32(1)), p))
+            dto.GpuLimit[l] = n;
+        var clockMax = cpuClockMax ?? 0;
+        var row = db.Query($"""
+            SELECT COUNT(x.core_max), SUM(x.core_max >= 90), SUM(x.cpu_temp >= 85), SUM(x.cpu_clock < $cm * 0.8), SUM(x.dpc_long >= 0.5), COUNT(x.dpc_long),
+                   AVG(x.gpu_temp), MAX(x.gpu_temp), AVG(x.gpu_clock), AVG(x.gpu_load), AVG(x.gpu_power), AVG(x.cpu_temp), MAX(x.cpu_temp), AVG(x.cpu_clock), AVG(x.core_max), MAX(x.dpc_long),
+                   MIN(CASE WHEN x.core_max IS NOT NULL THEN s.start_ms + x.t * 1000 END)
+            {where}
+            """, r =>
+        {
+            double? D(int i) => r.IsDBNull(i) ? null : Math.Round(r.GetDouble(i), 1);
+            int I(int i) => r.IsDBNull(i) ? 0 : r.GetInt32(i);
+            return (Cpu: I(0), CoreFull: I(1), Hot: I(2), Slow: I(3), Dpc: I(4), DpcN: I(5),
+                GpuTemp: D(6), GpuTempMax: D(7), GpuClock: D(8), GpuLoad: D(9), GpuPower: D(10), CpuTemp: D(11), CpuTempMax: D(12), CpuClock: D(13), CoreMax: D(14), DpcMax: D(15),
+                Since: r.IsDBNull(16) ? (long?)null : r.GetInt64(16));
+        }, [.. p, ("$cm", clockMax)]).FirstOrDefault();
+        dto.CpuSeconds = row.Cpu; dto.DpcSeconds = row.DpcN;
+        dto.Cpu["core_full"] = row.CoreFull; dto.Cpu["hot"] = row.Hot; dto.Cpu["slow"] = clockMax > 0 ? row.Slow : 0; dto.Cpu["dpc"] = row.Dpc;
+        void Fig(string k, double? v) { if (v is { } x) dto.Figures[k] = x; }
+        Fig("gpu_temp", row.GpuTemp); Fig("gpu_temp_max", row.GpuTempMax); Fig("gpu_clock", row.GpuClock); Fig("gpu_load", row.GpuLoad); Fig("gpu_power", row.GpuPower);
+        Fig("cpu_temp", row.CpuTemp); Fig("cpu_temp_max", row.CpuTempMax); Fig("cpu_clock", row.CpuClock); Fig("core_max", row.CoreMax); Fig("dpc_max", row.DpcMax);
+        Fig("cpu_clock_max", cpuClockMax);
+        dto.Since = row.Since;
+
+        // memory and disk: how often each was at its limit, and the figures behind
+        var mem = db.Query($"""
+            SELECT COUNT(x.mem_commit), SUM(x.ram_used >= $rt * 0.9), SUM(x.mem_commit >= x.mem_limit * 0.9), SUM(x.hard_faults >= 500), SUM(x.game_hf >= 50),
+                   COUNT(x.disk_busy), SUM(x.disk_busy >= 90), SUM(x.disk_lat >= 20), SUM(x.disk_queue >= 4), SUM(x.disk_temp >= 70),
+                   AVG(x.ram_used), MAX(x.ram_used), MAX(x.mem_commit), MAX(x.mem_limit), MAX(x.pf_used), MAX(x.game_ram), AVG(x.hard_faults), MAX(x.hard_faults),
+                   AVG(x.disk_lat), MAX(x.disk_lat), AVG(x.disk_busy), MAX(x.disk_read), MAX(x.disk_temp), MIN(CASE WHEN x.mem_commit IS NOT NULL THEN s.start_ms + x.t * 1000 END)
+            {where}
+            """, r =>
+        {
+            int I(int i) => r.IsDBNull(i) ? 0 : r.GetInt32(i);
+            double? D(int i) => r.IsDBNull(i) ? null : Math.Round(r.GetDouble(i), 2);
+            dto.MemSeconds = I(0); dto.DiskSeconds = I(5);
+            dto.Mem["ram_full"] = ramTotal > 0 ? I(1) : 0; dto.Mem["commit_full"] = I(2); dto.Mem["hard_faults"] = I(3); dto.Mem["game_paging"] = I(4);
+            dto.Disk["busy"] = I(6); dto.Disk["slow"] = I(7); dto.Disk["queue"] = I(8); dto.Disk["hot"] = I(9);
+            void G(string k, int i) { if (D(i) is { } x) dto.Figures[k] = x; }
+            G("ram_used", 10); G("ram_used_max", 11); G("commit_max", 12); G("commit_limit", 13); G("pf_used_max", 14); G("game_ram_max", 15); G("hard_faults", 16); G("hard_faults_max", 17);
+            G("disk_lat", 18); G("disk_lat_max", 19); G("disk_busy", 20); G("disk_read_max", 21); G("disk_temp_max", 22);
+            return r.IsDBNull(23) ? (long?)null : r.GetInt64(23);
+        }, [.. p, ("$rt", ramTotal ?? 0)]).FirstOrDefault();
+        dto.MemSince = mem;
+        // the other programs in those games, by their usual share (of one core, so over the whole CPU)
+        var cores = Math.Max(1, Environment.ProcessorCount);
+        dto.Procs = db.Query("""
+            SELECT p.name, AVG(p.normal), MAX(p.at_stutters), SUM(p.flagged), COUNT(*) FROM procs p JOIN sessions s ON s.id = p.session_id
+            WHERE s.start_ms >= $f AND ($e IS NULL OR s.exe = $e COLLATE NOCASE) GROUP BY p.name COLLATE NOCASE ORDER BY AVG(p.normal) DESC LIMIT 8
+            """, r => new HwProc(r.GetString(0), Math.Round(r.GetDouble(1) / cores, 2), r.IsDBNull(2) ? 0 : Math.Round(r.GetDouble(2) / cores, 2), r.IsDBNull(3) ? 0 : r.GetInt32(3), r.GetInt32(4)), p);
+        return dto;
+    }
+
     /// <summary>What drivers and other programs did over the session; written once, when it ends.</summary>
     public void SaveCauses(List<(string Driver, Sensors.DpcMonitor.Agg Agg)> drivers, List<Games.ProcessCpu.ProcStat> procs, double? sensorDuty)
     {
@@ -207,12 +293,12 @@ public sealed class SessionRecorder(Db db, ILogger<SessionRecorder> log)
             {
                 db.Exec("""
                     UPDATE sessions SET end_ms=$end, frames=$f, fps=$fps, low1=$l1, low01=$l01, gpu_max=$g, cpu_max=$c,
-                      ping_avg=$p, stutters=$s, server=$srv, game_ram_max=$grm, ram_max=$rm, pc_latency=$pcl WHERE id=$id
+                      ping_avg=$p, stutters=$s, server=$srv, game_ram_max=$grm, ram_max=$rm, pc_latency=$pcl, away_s=$aw WHERE id=$id
                     """,
                     ("$end", endMs), ("$f", _frames), ("$fps", Math.Round(1000 / (_ftSum / _frames), 1)),
                     ("$l1", Math.Round(Low(0.01), 1)), ("$l01", Math.Round(Low(0.001), 1)), ("$g", _gpuMax), ("$c", _cpuMax),
                     ("$p", _pingN > 0 ? Math.Round(_pingSum / _pingN, 1) : null), ("$s", _stutters), ("$srv", _server),
-                    ("$grm", R(_gameRamMax)), ("$rm", R(_ramMax)), ("$pcl", _pclN >= 30 ? Math.Round(_pclSum / _pclN, 1) : null), ("$id", id));
+                    ("$grm", R(_gameRamMax)), ("$rm", R(_ramMax)), ("$pcl", _pclN >= 30 ? Math.Round(_pclSum / _pclN, 1) : null), ("$aw", (double)_awayS), ("$id", id));
                 db.Exec("""
                     UPDATE sessions SET gpu_hot = COALESCE((SELECT AVG(sa.gpu_temp) FROM samples sa WHERE sa.session_id = sessions.id AND sa.gpu_load >= 90 AND sa.gpu_temp IS NOT NULL), -1),
                                         cpu_hot = COALESCE((SELECT AVG(sa.cpu_temp) FROM samples sa WHERE sa.session_id = sessions.id AND sa.gpu_load >= 90 AND sa.cpu_temp IS NOT NULL), -1)

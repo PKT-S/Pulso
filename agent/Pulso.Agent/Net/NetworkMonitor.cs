@@ -273,6 +273,15 @@ public sealed partial class NetworkMonitor : BackgroundService
             _etw.Source.Kernel.UdpIpSend += d => Seen(d.ProcessID, d.daddr, d.dport);
             _etw.Source.Kernel.UdpIpSendIPV6 += d => Seen(d.ProcessID, d.daddr, d.dport);
             _etw.Source.Kernel.TcpIpSend += d => Seen(d.ProcessID, d.daddr, d.dport);
+            // every program's traffic, to say who filled the line when the ping rose
+            _etw.Source.Kernel.TcpIpSend += d => Count(d.ProcessID, d.size, up: true);
+            _etw.Source.Kernel.TcpIpSendIPV6 += d => Count(d.ProcessID, d.size, up: true);
+            _etw.Source.Kernel.UdpIpSend += d => Count(d.ProcessID, d.size, up: true);
+            _etw.Source.Kernel.UdpIpSendIPV6 += d => Count(d.ProcessID, d.size, up: true);
+            _etw.Source.Kernel.TcpIpRecv += d => Count(d.ProcessID, d.size, up: false);
+            _etw.Source.Kernel.TcpIpRecvIPV6 += d => Count(d.ProcessID, d.size, up: false);
+            _etw.Source.Kernel.UdpIpRecv += d => Count(d.ProcessID, d.size, up: false);
+            _etw.Source.Kernel.UdpIpRecvIPV6 += d => Count(d.ProcessID, d.size, up: false);
             var t = new Thread(() => { try { _etw.Source.Process(); } catch (Exception e) { _log.LogDebug(e, "etw stopped"); } })
             { IsBackground = true, Name = "pulso-etw-net" };
             t.Start();
@@ -283,6 +292,53 @@ public sealed partial class NetworkMonitor : BackgroundService
             _etw?.Dispose();
             _etw = null;
         }
+    }
+
+    // bytes each program sent and received since the last TakeTraffic (only with ETW, i.e. elevated)
+    private readonly object _bytesLock = new();
+    private Dictionary<int, (long Down, long Up)> _bytes = [];
+    // a program's name by PID and start time: Windows reuses PIDs, so a name is only kept for the same process
+    private readonly Dictionary<int, (string Name, long Start)> _names = [];
+    private long _bytesSince = Environment.TickCount64;
+
+    private void Count(int pid, int size, bool up)
+    {
+        if (pid <= 0 || size <= 0) return;
+        lock (_bytesLock)
+        {
+            var (d, u) = _bytes.GetValueOrDefault(pid);
+            _bytes[pid] = up ? (d, u + size) : (d + size, u);
+        }
+    }
+
+    /// <summary>Each program's traffic since the last call, Mb/s (busiest first); empty without ETW.</summary>
+    public List<(string Name, double Down, double Up)> TakeTraffic()
+    {
+        Dictionary<int, (long Down, long Up)> b;
+        long since;
+        lock (_bytesLock) { b = _bytes; _bytes = []; since = _bytesSince; _bytesSince = Environment.TickCount64; }
+        var secs = Math.Max(0.2, (Environment.TickCount64 - since) / 1000.0);
+        var list = new List<(string, double, double)>();
+        foreach (var (pid, (down, up)) in b)
+        {
+            var start = Games.Win32.StartTime(pid);
+            string name;
+            if (start is { } st && _names.TryGetValue(pid, out var known) && known.Start == st) name = known.Name;
+            else
+            {
+                try { using var p = System.Diagnostics.Process.GetProcessById(pid); name = p.ProcessName; } catch { name = $"pid {pid}"; }
+                if (start is { } s0)
+                {
+                    if (_names.Count > 2000) _names.Clear();
+                    _names[pid] = (name, s0);
+                }
+                else _names.Remove(pid); // cannot tell which process it is: asked again next time
+            }
+            list.Add((name, Math.Round(down * 8 / 1e6 / secs, 2), Math.Round(up * 8 / 1e6 / secs, 2)));
+        }
+        // the same program in several processes (a browser) as one
+        return list.GroupBy(x => x.Item1, StringComparer.OrdinalIgnoreCase).Select(g => (g.Key, g.Sum(x => x.Item2), g.Sum(x => x.Item3)))
+            .OrderByDescending(x => x.Item2 + x.Item3).ToList();
     }
 
     private void Seen(int pid, IPAddress addr, int port)

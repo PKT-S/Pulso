@@ -38,7 +38,7 @@ public sealed partial class WidgetWindow
         MouseLeave += (_, _) => { if (!_dragging) Cursor = null; };
         MouseLeftButtonUp += (_, _) => { Tr("up"); EndDrag(); };
         LostMouseCapture += (_, _) => { Tr("lost"); EndDrag(); };
-        StateChanged += (_, _) => { if (WindowState != WindowState.Normal) WindowState = WindowState.Normal; };
+        StateChanged += (_, _) => OnStateChanged();
         SourceInitialized += (_, _) =>
         {
             NoActivate();
@@ -98,6 +98,7 @@ public sealed partial class WidgetWindow
         menu.Items.Add(new Separator());
 
         // the window
+        menu.Items.Add(Item("Minimizar", PutAway, MenuStyle.Minimize, _set.MinimizeToTray ? "a iconos ocultos" : "a la barra"));
         menu.Items.Add(Item("Colocar en la pantalla…", () => Dispatcher.InvokeAsync(OpenPlacer), MenuStyle.Place));
         var op = Sub("Opacidad", MenuStyle.Opacity, $"{_set.Opacity * 100:0} %");
         double[] levels = [1.0, 0.9, 0.8, 0.7, 0.6];
@@ -317,6 +318,7 @@ public sealed partial class WidgetWindow
             return 0;
         }
         if (msg == 0x312 && (int)wParam == HotkeyId) { OnMarkKey(); handled = true; return 0; } // WM_HOTKEY
+        if (TrayMessage(msg, lParam)) { handled = true; return 0; }
         if (AppBarMessage(msg, wParam)) { handled = true; return 0; }
         if (msg == 0x3 && TraceFile is not null) { var m = Now(); Tr($"moved to {m.L},{m.T},{m.R},{m.B}"); } // WM_MOVE
         if (msg == WM_GETMINMAXINFO && !_placing)

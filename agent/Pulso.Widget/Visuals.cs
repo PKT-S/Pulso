@@ -129,6 +129,24 @@ public sealed class Card : Grid
         _head.Children.Add(e);
     }
     public bool MetaMono { set => _meta.FontFamily = value ? Palette.Mono : Palette.Sans; }
+
+    /// <summary>The title opens more (the card's detail page): a chevron after it, both lit under the pointer. Only the
+    /// title is a link, so the rest of the card still moves the window and a double click still fills the screen.</summary>
+    public void Link(Action open, string tip = "Ver detalle")
+    {
+        var chev = Icons.Stroke(Geometry.Parse("M6 3 L11 8 L6 13"), Palette.Muted, 10);
+        chev.Margin = new Thickness(6, 1, 0, 0);
+        DockPanel.SetDock(chev, Dock.Left);
+        _left.Children.Insert(_left.Children.IndexOf(_title) + 1, chev);
+        var title = _title.Foreground;
+        foreach (var e in new FrameworkElement[] { _title, chev })
+        {
+            e.ToolTip = tip;
+            e.MouseEnter += (_, _) => { _title.Foreground = Palette.Brush(Palette.Frames); chev.Stroke = Palette.Brush(Palette.Frames); };
+            e.MouseLeave += (_, _) => { _title.Foreground = title; chev.Stroke = Palette.Brush(Palette.Muted); };
+            Press.Click(e, open);
+        }
+    }
     /// <summary>Puts something (the fans) in the header just left of the meta text, which stays.</summary>
     public void HeadExtra(FrameworkElement e, double gap = 12)
     {

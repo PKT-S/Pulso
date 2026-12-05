@@ -81,6 +81,9 @@ public sealed class SettingsView : Page
         win.Children.Add(Row("Fijar posición", "Que no se mueva ni cambie de tamaño al arrastrarlo.", locked));
         win.Children.Add(Row("Tamaño inicial", $"Vuelve a {Settings.DefaultWidth:0} × {Settings.DefaultHeight:0} arriba a la derecha.", new Btn("Restablecer", host.StartSize)));
         win.Children.Add(Row("Llenar la pantalla", "Doble clic en el widget: ocupa toda la pantalla en la que está. Otro doble clic lo devuelve a su sitio.", Key("Doble clic")));
+        var away = new Seg<bool>([(false, "Barra de tareas"), (true, "Iconos ocultos")], set.MinimizeToTray);
+        away.Changed += v => { set.MinimizeToTray = v; host.SavePrefs(); };
+        win.Children.Add(Row("Al minimizar", "Con el botón «–»: a la barra de tareas, o junto al reloj en los iconos ocultos (^). Un clic en el icono de Pulso lo devuelve a su sitio.", away));
         _window.Body.Children.Add(win);
 
         // ---- in-game alerts

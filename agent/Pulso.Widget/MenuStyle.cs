@@ -171,6 +171,7 @@ public static class MenuStyle
     public static readonly Geometry Expand = Geometry.Parse("M2 6 V2 H6 M10 2 H14 V6 M14 10 V14 H10 M6 14 H2 V10");
     public static readonly Geometry Chart = Geometry.Parse("M2 14 H14 M4 11 V8 M8 11 V3 M12 11 V6");
     public static readonly Geometry Help = Geometry.Parse("M8 1.5 A6.5 6.5 0 1 1 7.99 1.5 Z M5.9 6.1 A2.1 2.1 0 1 1 8.7 8.1 C8.1 8.4 8 8.9 8 9.6 M8 11.9 V12");
+    public static readonly Geometry Minimize = Geometry.Parse("M1.5 3 H14.5 V13 H1.5 Z M5 10 H11");
     public static readonly Geometry Place = Geometry.Parse("M1.5 3 H14.5 V13 H1.5 Z M8 3 V13 M8 8 H14.5");
     public static readonly Geometry Opacity = Geometry.Parse("M8 1.8 A6.2 6.2 0 1 1 7.99 1.8 Z M8 1.8 V14.2 M8 5 H12.6 M8 8 H14 M8 11 H12.6");
     public static readonly Geometry Layers = Geometry.Parse("M8 2 L14.5 5.5 L8 9 L1.5 5.5 Z M1.5 9 L8 12.5 L14.5 9");

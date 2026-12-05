@@ -12,7 +12,7 @@ namespace Pulso.Widget;
 /// </summary>
 public sealed partial class WidgetWindow : INav, ISettingsHost
 {
-    private enum PageKind { Live, Analysis, Session, Picker, Compare, Welcome, Settings }
+    private enum PageKind { Live, Analysis, Session, Picker, Compare, Welcome, Settings, Detail }
     private bool _welcomeShown;
     private PageKind _page = PageKind.Live;
     private readonly Grid _app = new();          // the page shown in the full view, scaled with the window
@@ -20,15 +20,24 @@ public sealed partial class WidgetWindow : INav, ISettingsHost
     private readonly NavTabs _tabs = new();        // «En vivo» / «Análisis» / «Ajustes», as the dashboard's rail buttons
     private AnalysisView? _analysis;
     private Page? _current;
-    private readonly Stack<Func<Page>> _back = new();
+    /// <summary>The screens behind the current one, newest on top: «atrás» (the arrow, Esc, the mouse's back button) goes
+    /// back one at a time. The tabs (En vivo, Análisis, Ajustes) start it again.</summary>
+    private readonly Stack<(PageKind Kind, Page? Page)> _back = new();
     private bool _interactive;
 
     private void InitPages()
     {
         TipLayer.Current = _tips;
         _app.LayoutTransform = _fullScale;
-        _tabs.Changed += v => { if (v == 1) Analysis(); else if (v == 2) OpenSettings(); else Live(); };
+        // a tab starts its section again, also from a screen opened inside it (already on the tab's own page: nothing)
+        _tabs.Changed += v =>
+        {
+            if (v == 1) { if (_page != PageKind.Analysis) Analysis(); }
+            else if (v == 2) { if (_page != PageKind.Settings) OpenSettings(); }
+            else if (_page != PageKind.Live) Live();
+        };
         PutTabs(_full.TabsSlot);
+        _full.Open += a => Go(new DetailView(this, a), PageKind.Detail);
         // Test aid (with a demo): PULSO_WIDGET_PAGE=analysis | session[:id] | compare opens that page at start.
         if (Program.Demo && Environment.GetEnvironmentVariable("PULSO_WIDGET_PAGE") is { } start)
             Loaded += async (_, _) =>
@@ -37,6 +46,7 @@ public sealed partial class WidgetWindow : INav, ISettingsHost
                 if (start == "analysis") { Analysis(); return; }
                 if (start == "welcome") { Welcome(); return; }
                 if (start == "settings") { OpenSettings(); return; }
+                if (start.StartsWith("detail:") && Enum.TryParse<DetailView.Area>(start[7..], true, out var area)) { EnsureFull(); Go(new DetailView(this, area), PageKind.Detail); return; }
                 await History.Load();
                 var last = History.Sessions.LastOrDefault();
                 if (start.StartsWith("session") && last is not null)
@@ -79,6 +89,8 @@ public sealed partial class WidgetWindow : INav, ISettingsHost
             if (e.Key == Key.Escape) { e.Handled = true; Back(); return; }
             _current?.Key(e);
         };
+        // the mouse's back button, as in a browser
+        PreviewMouseUp += (_, e) => { if (e.ChangedButton == MouseButton.XButton1 && _page != PageKind.Live) { e.Handled = true; Back(); } };
     }
 
     private void ShowInApp(UIElement page)
@@ -111,21 +123,22 @@ public sealed partial class WidgetWindow : INav, ISettingsHost
         _analysis.Live(_last);
     }
 
-    public void Session(SessionRow s)
+    public void Session(SessionRow s) => Go(new SessionView(this, s), PageKind.Session);
+
+    /// <summary>A screen opened from another: the one it was opened from is remembered for «atrás».</summary>
+    private void Go(Page p, PageKind k)
     {
-        var from = _current;
-        if (from is not null) _back.Push(() => from);
-        Show(new SessionView(this, s), PageKind.Session);
+        EnsureFull();
+        _back.Push((_page, _current));
+        Show(p, k);
     }
 
     /// <summary>«Cómo funciona Pulso»: what it needs and whether it is in place, what it keeps, the keys. Opens by itself the first time.</summary>
     public void Welcome()
     {
-        EnsureFull();
-        _back.Clear();
         _welcomeShown = true;
         if (!_set.WelcomeSeen) { _set.WelcomeSeen = true; _set.Save(); } // shown by itself once, however it is left
-        Show(new WelcomeView(this, _last, _markKey, Live), PageKind.Welcome);
+        Go(new WelcomeView(this, _last, _markKey, Back), PageKind.Welcome);
     }
 
     /// <summary>«Ajustes»: where the widget goes, the window, the in-game alerts, the fans and the keys.</summary>
@@ -201,31 +214,27 @@ public sealed partial class WidgetWindow : INav, ISettingsHost
 
     public void Toast(string text, System.Windows.Media.Color tone, string? action = null, Action? act = null) => _toast.Show(text, tone, 8, action, act);
 
-    public void PickCompare(SessionRow a)
-    {
-        var from = _current;
-        if (from is not null) _back.Push(() => from);
-        Show(new ComparePicker(this, a), PageKind.Picker);
-    }
+    public void PickCompare(SessionRow a) => Go(new ComparePicker(this, a), PageKind.Picker);
 
-    public void Compare(SessionRow a, SessionRow b)
-    {
-        if (_page == PageKind.Picker && _back.Count > 0) { /* back from the comparison goes to the session, not the list */ }
-        else if (_current is { } from) _back.Push(() => from);
-        Show(new CompareView(this, a, b), PageKind.Compare);
-    }
+    public void Compare(SessionRow a, SessionRow b) => Go(new CompareView(this, a, b), PageKind.Compare);
 
-    /// <summary>Back one page (Esc, or a page's back button).</summary>
+    /// <summary>Back one screen (the arrow, Esc or the mouse's back button). On a tab with nothing behind it: «En vivo».</summary>
     public void Back()
     {
-        if (_back.Count > 0) { var p = _back.Pop()(); Show(p, p is AnalysisView ? PageKind.Analysis : p is SessionView ? PageKind.Session : PageKind.Compare); (p as AnalysisView)?.Live(_last); return; }
-        if (_page is PageKind.Analysis or PageKind.Settings or PageKind.Welcome) Live(); else Analysis();
+        if (_back.Count == 0) { if (_page != PageKind.Live) Live(); return; }
+        var (k, p) = _back.Pop();
+        if (k == PageKind.Live || p is null) { Live(); return; }
+        Show(p, k);
+        (p as AnalysisView)?.Live(_last);
     }
 
     private void Show(Page p, PageKind k)
     {
         _page = k; _current = p;
-        _tabs.Pick(k == PageKind.Settings ? 2 : 1, false);
+        p.CanGoBack = _back.Count > 0;
+        // the tabs' own pages light theirs; a screen opened from one keeps its section's tab lit
+        if (k == PageKind.Analysis) _tabs.Pick(1, false);
+        else if (k == PageKind.Settings) _tabs.Pick(2, false);
         PutTabs(p.TabsSlot);
         if (_mode == Mode.Full) ShowInApp(p);
         p.CacheScale = _scale;
@@ -244,6 +253,18 @@ public sealed partial class WidgetWindow : INav, ISettingsHost
         if (_interactive == on || Hwnd == 0) return;
         if (on) PassClicks(false); // a page is used with the pointer
         _interactive = on;
+        TaskbarButton();
+        Topmost = !on && _set.Topmost;
+        if (on) { Activate(); Focus(); }
+    }
+
+    /// <summary>A taskbar button (and focus, like any window) while a page is open or the widget is minimised; otherwise
+    /// it is a widget: no button, out of Alt+Tab, never takes focus.</summary>
+    private void TaskbarButton()
+    {
+        var on = _interactive || _minimized;
+        if (on == _button || Hwnd == 0) return;
+        _button = on;
         const int GWL_EXSTYLE = -20, WS_EX_NOACTIVATE = 0x08000000, WS_EX_TOOLWINDOW = 0x80, WS_EX_APPWINDOW = 0x40000;
         // Not ShowInTaskbar: WPF hides and shows the window again to apply it, which flashes. The style changes in place
         // and the taskbar is told directly.
@@ -254,9 +275,7 @@ public sealed partial class WidgetWindow : INav, ISettingsHost
         {
             if (Taskbar.Value is { } tb) { if (on) tb.AddTab(Hwnd); else tb.DeleteTab(Hwnd); }
         }
-        catch (COMException) { /* no taskbar button: still usable with Alt+Tab */ }
-        Topmost = !on && _set.Topmost;
-        if (on) { Activate(); Focus(); }
+        catch (COMException) { /* no taskbar button: a page is still usable with Alt+Tab */ }
     }
 
     private static readonly Lazy<ITaskbarList?> Taskbar = new(() =>

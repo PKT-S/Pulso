@@ -188,6 +188,51 @@ Test("Partidas: se corta en las pantallas de carga y no en un Alt+Tab", () =>
     }
 });
 
+Test("Fuera del juego: cada segundo cuenta una vez, sin FPS, y los tramos se juntan", () =>
+{
+    var file = Path.Combine(Path.GetTempPath(), $"pulso-test-{Guid.NewGuid():N}.db");
+    try
+    {
+        using (var db = new Db(file))
+        {
+            var rec = new SessionRecorder(db, Microsoft.Extensions.Logging.Abstractions.NullLogger<SessionRecorder>.Instance);
+            rec.Start("t.exe", "T", null);
+            // three reads within the same second out of the game: one second, marked, with no FPS kept
+            for (var i = 0; i < 3; i++) rec.Sample(null, null, null, 60, 50, 90, 200, null, null, away: true);
+            var rows = db.Query("SELECT COUNT(*), SUM(away), COUNT(fps) FROM samples", r => (N: r.GetInt32(0), Away: r.GetInt32(1), Fps: r.GetInt32(2)));
+            Eq(1, rows[0].N, "muestras");
+            Eq(1, rows[0].Away, "segundos fuera");
+            Eq(0, rows[0].Fps, "FPS guardados fuera");
+        }
+    }
+    finally
+    {
+        Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+        foreach (var f in new[] { file, file + "-wal", file + "-shm" }) try { File.Delete(f); } catch { /* still open */ }
+    }
+    // buckets mostly out of the game, joined when they follow one another
+    var d = new SeriesData { Step = 10, T = [0, 10, 20, 30, 40], Away = [0, 1, 0.6, 0.2, 1] };
+    var spans = d.AwaySpans();
+    Eq(2, spans.Count, "tramos");
+    Eq((10.0, 30.0), spans[0], "primer tramo");
+    Eq((40.0, 50.0), spans[1], "segundo tramo");
+    Eq("", new SessionRow().AwayText, "sesión antigua");
+    Eq("", new SessionRow { AwayMinutes = 0 }.AwayText, "sin salir del juego");
+    Eq("menos de 1 min fuera del juego", new SessionRow { AwayMinutes = 0.4 }.AwayText, "medio minuto");
+    Eq("1 h 5 min fuera del juego", new SessionRow { AwayMinutes = 65 }.AwayText, "más de una hora");
+});
+
+Test("Tirones de red: tu línea llena, tu red local, tu proveedor o el servidor", () =>
+{
+    // (router usual, peak, internet usual, peak, server usual, peak, lost internet, lost server, down usual, max, up usual, max)
+    Eq("busy", Pulso.Agent.Net.NetIncidents.Cause(1, 3, 16, 90, 35, 110, 0, 0, 2, 180, 0.5, 1), "descarga y el ping de internet sube");
+    Eq("local", Pulso.Agent.Net.NetIncidents.Cause(1, 60, 16, 80, null, null, 0, 0, 2, 3, 0.5, 0.6), "sube el router");
+    Eq("isp", Pulso.Agent.Net.NetIncidents.Cause(1, 2, 16, 140, 35, 160, 0, 0, 2, 3, 0.5, 0.6), "router bien, internet mal");
+    Eq("isp", Pulso.Agent.Net.NetIncidents.Cause(1, 2, 16, 18, null, null, 3, 0, 2, 3, 0.5, 0.6), "se pierden pings de internet");
+    Eq("server", Pulso.Agent.Net.NetIncidents.Cause(1, 2, 16, 19, 35, 150, 0, 0, 2, 3, 0.5, 0.6), "solo el servidor");
+    Eq("unknown", Pulso.Agent.Net.NetIncidents.Cause(1, 2, 16, 20, 35, 40, 0, 0, 2, 3, 0.5, 0.6), "nada destaca");
+});
+
 // ---------------------------------------------------------------- in-game alerts
 Test("Aviso de «juego compuesto»: a los 30 s, una vez, y no si lo apagas", () =>
 {
@@ -272,6 +317,37 @@ Test("Nombres de superposiciones", () =>
 {
     Eq("la superposición de NVIDIA", Diagnosis.OverlayName("NVIDIA Overlay.exe"));
     Eq("raro.exe", Diagnosis.OverlayName("raro.exe"));
+});
+
+Test("Quién marca los FPS y el límite de la GPU", () =>
+{
+    var B = Pulso.Agent.Live.HwLimits.Bound;
+    Eq(1, B(100, 10, 9.6, 99), "la GPU ocupada todo el frame");
+    Eq(2, B(128, 7.8, 4.0, 60), "la GPU espera y los FPS no van en un tope");
+    Eq(3, B(141, 7.09, 4.0, 55), "la GPU espera con los FPS en 141 (Reflex en 144 Hz)");
+    Eq(1, B(90, 11.1, null, 98), "sin GPU busy, por su carga");
+    Eq(null, B(null, null, 5, 99), "sin juego");
+    Eq(1, Pulso.Agent.Live.HwLimits.GpuLimit("Potencia"));
+    Eq(null, Pulso.Agent.Live.HwLimits.GpuLimit(null));
+    Eq(2, HwParts.Bounds.Length > 1 ? 2 : 0);
+    True(HwParts.BoundVerdict(c => c == 1 ? 80 : 10).Contains("GPU iba al máximo"), "GPU al máximo la mayoría del tiempo");
+    True(HwParts.BoundVerdict(c => c == 2 ? 80 : 10).Contains("esperaba a la CPU"), "CPU la mayoría del tiempo");
+});
+
+Test("Archivo de paginación en palabras", () =>
+{
+    PageFile[] c = [new("C:\\pagefile.sys", 4.8, 0.2, 1.1)];
+    True(HwParts.PageFileText("system", c, 20, 36.8).Contains("gestionado por Windows (C:\\pagefile.sys, 4,8 GB)"), "automático, con su ruta y tamaño");
+    True(HwParts.PageFileText("none", [], 30, 32).Contains("Sin archivo de paginación"), "sin archivo");
+    var fixedSize = HwParts.PageFileText("custom:4096-8192", c, 35, 36.8);
+    True(fixedSize.Contains("4096 a 8192 MB") && fixedSize.Contains("agranda"), $"fijo y al límite: {fixedSize}");
+});
+
+Test("Solo los errores de medir, colocar o dibujar dejan el widget abierto", () =>
+{
+    static Exception Thrown(Func<Exception> make) { try { throw make(); } catch (Exception e) { return e; } }
+    True(!Crash.InLayout(Thrown(() => new System.IO.IOException("disco"))), "un error de E/S lo cierra");
+    True(!Crash.InLayout(Thrown(() => new ArgumentException("ajustes"))), "un ArgumentException fuera de la maquetación lo cierra");
 });
 
 Console.WriteLine($"{passed} bien, {failed} {(failed == 1 ? "fallo" : "fallos")}");

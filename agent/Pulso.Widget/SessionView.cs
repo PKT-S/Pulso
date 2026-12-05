@@ -49,23 +49,27 @@ public sealed class SessionView : Page
     {
         _s = s;
         var g = History.Game(s.Game);
-        // header: back, the game's chip and name, when, and the finding
-        var back = new Btn("Análisis", nav.Back, icon: Icons.Stroke(Icons.Back, Palette.Text, 12), height: 28) { Margin = new Thickness(0, 0, 14, 0) };
-        HeadLeft.Children.Insert(0, back);
+        // header: the game's chip and name, when, and the finding (the page's own arrow goes back)
         HeadLeft.Children.Remove(H1);
         var title = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
         title.Children.Add(new GameChip(g, 28) { Margin = new Thickness(0, 0, 10, 0), VerticalAlignment = VerticalAlignment.Center });
         H1.Text = g.Name; H1.Foreground = GradText(g.Color);
         title.Children.Add(H1);
-        HeadLeft.Children.Insert(1, title);
+        HeadLeft.Children.Insert(0, title);
         HeadLeft.Children.Add(new TextBlock { Text = $"{Fmt.LongDate(s.Start)} · {Fmt.Clock(s.Start)}–{Fmt.Clock(s.End)}", FontSize = 13, Foreground = Palette.Brush(Palette.Muted), Margin = new Thickness(14, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center });
         Subline.Set("Cargando la sesión…");
         HeadRight.Children.Insert(0, new Btn("Comparar", () => nav.PickCompare(_s), icon: Icons.Stroke(Icons.Compare, Palette.Text, 13)));
         HeadRight.Children.Insert(0, new Btn("Imagen", SaveImage, icon: Icons.Stroke(Icons.Image, Palette.Text, 13)) { Margin = new Thickness(0, 0, 8, 0) });
 
+        var length = K("Duración", s.Minutes, Ui.Duration, Palette.Frames);
+        if (s.AwayText != "")
+        {
+            length.DeltaText = s.AwayText;
+            length.ToolTip = "Alt+Tab, el menú Inicio u otra ventana delante del juego. Ese rato no cuenta en el FPS medio, el 1% low ni los tirones; en las gráficas sale sombreado.";
+        }
         _kpis =
         [
-            K("Duración", s.Minutes, Ui.Duration, Palette.Frames), K("FPS medio", s.Fps, v => Palette.Num(v, 0), Palette.Frames),
+            length, K("FPS medio", s.Fps, v => Palette.Num(v, 0), Palette.Frames),
             K("1% low", s.Low, v => Palette.Num(v, 0), Palette.Frames), K("GPU máx.", s.GpuMax, v => $"{Palette.Num(v, 0)} °C", Palette.Gpu),
             K("Ping medio", s.Ping, v => $"{Palette.Num(v, 0)} ms", Palette.Net), K("RAM del juego", s.GameRamMax, v => $"{Palette.Num(v, 1)} GB", Palette.Ram),
             K("Tirones", s.Stutters, v => Palette.Num(v, 0), s.Stutters > 0 ? Palette.Neg : Palette.Muted),
@@ -212,8 +216,9 @@ public sealed class SessionView : Page
         double lo = fv.Length > 0 ? fv.Min() : 0, hi = fv.Length > 0 ? fv.Max() : 60, step = hi > 200 ? 100 : hi > 100 ? 25 : 10;
         _fps.Set(d.T, d.Total, [new TimeChart.Line(d.Fps, Palette.Frames, "FPS", Area: 0.32)], Math.Max(0, Math.Floor(lo / step) * step - step), Math.Ceiling(hi / step) * step, step, "",
             d.Events.Where(e => d.Fps[e.I] is not null).Select(e => new TimeChart.Dot(e.I, d.Fps[e.I]!.Value, Palette.Neg)), _marks);
-        _fps.Tip = i => [$"`{Fmt.Mmss(d.T[i])}`", $"`{Palette.Num(d.Fps[i], 0)} FPS`", .. d.Events.Where(e => e.I == i).Take(2).Select(e => $"Tirón de `{Palette.Num(e.Ms, 0)} ms` · {e.Cause}")];
-        st.Children.Add(Sub("FPS", null));
+        _fps.Tip = i => [$"`{Fmt.Mmss(d.T[i])}`", d.AwayAt(i) ? "Fuera del juego: no cuenta" : $"`{Palette.Num(d.Fps[i], 0)} FPS`", .. d.Events.Where(e => e.I == i).Take(2).Select(e => $"Tirón de `{Palette.Num(e.Ms, 0)} ms` · {e.Cause}")];
+        var away = d.AwaySpans();
+        st.Children.Add(Sub("FPS", away.Count > 0 ? [("Fuera del juego", Palette.Muted, false)] : null));
         st.Children.Add(_fps);
 
         var tmax = Math.Ceiling((new[] { 40.0 }.Concat(Nn(d.Gpu)).Concat(Nn(d.Cpu)).Max() + 4) / 10) * 10;
@@ -269,6 +274,8 @@ public sealed class SessionView : Page
             st.Children.Add(Sub("Ping", null));
             st.Children.Add(Dashed("Sin ping al servidor en esta sesión: juego sin conexión o servidor no detectado."));
         }
+        // time out of the game shaded on every chart (it does not count in the figures)
+        if (away.Count > 0) foreach (var c in new[] { _fps, _temp, _mem, _ping }) c.Shade = away;
         _replay.Body.Children.Clear();
         _replay.Body.Children.Add(st);
     }
@@ -283,6 +290,8 @@ public sealed class SessionView : Page
             {
                 var mark = name == "Leyendo del disco"
                     ? (FrameworkElement)new Ellipse { Width = 8, Height = 8, Fill = Palette.Brush(c), VerticalAlignment = VerticalAlignment.Center }
+                    : name == "Fuera del juego"
+                    ? new Rectangle { Width = 14, Height = 10, RadiusX = 2, RadiusY = 2, Fill = Palette.Brush(c, 0.3), VerticalAlignment = VerticalAlignment.Center }
                     : new Line { X1 = 0, X2 = 14, Y1 = 1, Y2 = 1, Stroke = Palette.Brush(c), StrokeThickness = 2, StrokeDashArray = dashed ? [2.5, 1.5] : null, VerticalAlignment = VerticalAlignment.Center };
                 mark.Margin = new Thickness(16, 0, 8, 0);
                 l.Children.Add(mark);
