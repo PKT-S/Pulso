@@ -368,6 +368,25 @@ Test("Fallos duros leídos de Windows de verdad", () =>
     True(i.Game?.HardFaults is >= 0 && i.Game.HardFaults <= i.HardFaults + 1, $"este proceso: {i.Game?.HardFaults}");
 });
 
+Test("Bajada y subida: cada interfaz consigo misma, y una nueva no suma todo lo que llevaba", () =>
+{
+    var r = new Pulso.Agent.Net.LineRates();
+    Eq((null, null), r.Next([new(1, "Ethernet", 1_000_000_000, 50_000_000)], 1), "la primera vez");
+    // Ethernet +87.5 MB down and +2.5 MB up in 1 s; Wi-Fi appears with 30 GB already counted
+    var (down, up) = r.Next([new(1, "Ethernet", 1_087_500_000, 52_500_000), new(2, "Wi-Fi", 30_000_000_000, 1_000_000_000)], 1);
+    Near(700, down, 0.01, "bajada"); Near(20, up, 0.01, "subida");
+    // a counter that goes back (the card was reset) is not a negative rate
+    Eq((0.0, 0.0), r.Next([new(1, "Ethernet", 5, 5), new(2, "Wi-Fi", 30_000_000_000, 1_000_000_000)], 1), "reinicio");
+});
+
+Test("Bajada leída de Windows: solo las tarjetas, sin los filtros de cada una", () =>
+{
+    var cards = Pulso.Agent.Net.LineCounters.Read();
+    True(cards.Count > 0, "ninguna interfaz");
+    True(cards.All(c => !c.Name.Contains("Filter") && !c.Name.Contains("Packet Scheduler")), $"filtros: {string.Join(", ", cards.Select(c => c.Name))}");
+    Eq(cards.Count, cards.Select(c => c.Luid).Distinct().Count(), "repetidas");
+});
+
 Test("Fallos duros: solo son falta de RAM con la RAM justa", () =>
 {
     True(!new Pulso.Agent.RamInfo { Used = 15.5, Total = 32, Commit = 22, CommitLimit = 41 }.Tight, "16 GB libres");
