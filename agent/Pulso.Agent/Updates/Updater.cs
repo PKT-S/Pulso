@@ -18,7 +18,13 @@ public sealed class UpdateState
     /// <summary>Why this copy cannot update itself (compiled from the source, not elevated...); null if it can.</summary>
     public string? Unavailable { get; init; }
     public string? Installed { get; init; }
+    /// <summary>How the last update ended (install.ps1's resultado.txt), or null if there has been none.</summary>
+    public UpdateResult? Last { get; init; }
 }
+
+/// <summary>The last update: from which version to which, when, and how it ended: ok, rolledback (the new version did
+/// not start and the one before is back) or failed (nothing changed); <see cref="Text"/> says why, in words.</summary>
+public sealed record UpdateResult(string Version, string? From, DateTimeOffset? When, string Result, string? Text);
 
 /// <summary>
 /// «Actualizar» in one click, with no permission prompt: the agent, already running as administrator, downloads the
@@ -63,11 +69,34 @@ public sealed class Updater
         : ReleaseKey.PublicKey.Length == 0 ? "Esta versión no sabe comprobar firmas: instala la nueva a mano una vez."
         : null;
 
-    private UpdateState Idle() => new() { Phase = "idle", Unavailable = Unavailable(), Installed = Installed };
+    private UpdateState Idle() => new() { Phase = "idle", Unavailable = Unavailable(), Installed = Installed, Last = Last };
 
     private void Set(string phase, string? tag, int? percent = null, string? error = null)
     {
-        lock (_lock) _state = new UpdateState { Phase = phase, Tag = tag, Percent = percent, Error = error, Unavailable = Unavailable(), Installed = Installed };
+        lock (_lock) _state = new UpdateState { Phase = phase, Tag = tag, Percent = percent, Error = error, Unavailable = Unavailable(), Installed = Installed, Last = Last };
+    }
+
+    /// <summary>The last update's result, read once: install.ps1 writes it before this copy of the agent starts.</summary>
+    public static readonly UpdateResult? Last = ReadResult(Path.Combine(Folder, "resultado.txt"));
+
+    public static UpdateResult? ReadResult(string file)
+    {
+        try
+        {
+            var fi = new FileInfo(file);
+            if (!fi.Exists || fi.Length > 4096) return null;
+            var kv = new Dictionary<string, string>();
+            foreach (var line in File.ReadLines(file))
+                if (line.IndexOf('=') is var i and > 0) kv[line[..i].Trim()] = line[(i + 1)..].Trim();
+            if (!kv.TryGetValue("version", out var v) || UpdateSignature.Parse(v) is null) return null;
+            if (!kv.TryGetValue("result", out var r) || r is not ("ok" or "rolledback" or "failed")) return null;
+            var from = kv.GetValueOrDefault("from") is { } f && UpdateSignature.Parse(f) is not null ? f : null;
+            DateTimeOffset? when = DateTimeOffset.TryParse(kv.GetValueOrDefault("when"), System.Globalization.CultureInfo.InvariantCulture,
+                System.Globalization.DateTimeStyles.AssumeUniversal, out var w) ? w : null;
+            var text = kv.GetValueOrDefault("text") is { Length: > 0 } t ? t[..Math.Min(t.Length, 300)] : null;
+            return new UpdateResult(v, from, when, r, text);
+        }
+        catch { return null; } // unreadable: as if there had been none
     }
 
     /// <summary>Starts updating to the newest signed release, unless it is already on its way.</summary>
@@ -76,15 +105,15 @@ public sealed class Updater
         lock (_lock)
         {
             if (_state.Phase is "checking" or "downloading" or "verifying" or "installing") return _state;
-            if (Unavailable() is { } why) return _state = new UpdateState { Phase = "failed", Error = why, Unavailable = why, Installed = Installed };
+            if (Unavailable() is { } why) return _state = new UpdateState { Phase = "failed", Error = why, Unavailable = why, Installed = Installed, Last = Last };
             if (_live.Current.Game is not null) return _state = Failed(null, "Hay un juego abierto: actualiza cuando lo cierres.");
-            _state = new UpdateState { Phase = "checking", Installed = Installed };
+            _state = new UpdateState { Phase = "checking", Installed = Installed, Last = Last };
         }
         _ = Task.Run(Run);
         return State;
     }
 
-    private UpdateState Failed(string? tag, string error) => new() { Phase = "failed", Tag = tag, Error = error, Unavailable = Unavailable(), Installed = Installed };
+    private UpdateState Failed(string? tag, string error) => new() { Phase = "failed", Tag = tag, Error = error, Unavailable = Unavailable(), Installed = Installed, Last = Last };
 
     private async Task Run()
     {
@@ -216,14 +245,14 @@ public sealed class Updater
         }
     }
 
-    /// <summary>Empties the update folder (the installer's log stays).</summary>
+    /// <summary>Empties the update folder (the installer's log and the last result stay).</summary>
     private void CleanUp()
     {
         try
         {
             if (!Directory.Exists(Folder)) return;
             foreach (var d in Directory.GetDirectories(Folder)) Directory.Delete(d, recursive: true);
-            foreach (var f in Directory.GetFiles(Folder)) if (!f.EndsWith(".log", StringComparison.OrdinalIgnoreCase)) File.Delete(f);
+            foreach (var f in Directory.GetFiles(Folder)) if (!f.EndsWith(".log", StringComparison.OrdinalIgnoreCase) && !f.EndsWith("resultado.txt", StringComparison.OrdinalIgnoreCase)) File.Delete(f);
         }
         catch (Exception e) { _log.LogDebug(e, "update folder clean-up"); }
     }

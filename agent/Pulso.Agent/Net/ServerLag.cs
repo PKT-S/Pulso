@@ -29,25 +29,50 @@ public static class ServerLag
     /// <summary>Seconds lagging in a row before it counts: one late ping is not a lag.</summary>
     public const int MinSeconds = 2;
 
-    /// <summary>The server's lags in a session, from its readings once a second (time in s, oldest first).</summary>
-    public static List<Episode> Find(IReadOnlyList<(long T, double? Server, double? Internet)> rows)
+    /// <summary>How many readings the usual is taken from: the last minute, as live (NetworkMonitor).</summary>
+    public const int Window = 60;
+
+    /// <summary>
+    /// The server's lags in a session, from its readings once a second (time in s, oldest first). Each reading is
+    /// compared with the usual of the minute before it, as the live alert does, and the server's usual starts again at
+    /// every <paramref name="cuts"/> (the start of each match, in s): a new match may be on a farther server, and its
+    /// higher ping is not a lag (2026-12-16: one went from 17 to 52 ms and counted as a 34-minute lag).
+    /// </summary>
+    public static List<Episode> Find(IReadOnlyList<(long T, double? Server, double? Internet)> rows, IReadOnlyList<double>? cuts = null)
     {
         var list = new List<Episode>();
-        if (Usual(rows.Select(r => r.Server)) is not { } su || Usual(rows.Select(r => r.Internet)) is not { } iu) return list;
-        int from = -1;
-        for (var i = 0; i <= rows.Count; i++)
+        var srv = new Queue<double?>();
+        var inet = new Queue<double?>();
+        int k = 0, from = -1, worst = -1;
+        double usual = 0;
+        void Close(int end)
         {
-            var on = i < rows.Count && Lagging(rows[i].Server, su, rows[i].Internet, iu) && (from < 0 || rows[i].T - rows[i - 1].T <= 2);
-            if (on) { if (from < 0) from = i; continue; }
-            if (from >= 0 && i - from >= MinSeconds)
-            {
-                var worst = Enumerable.Range(from, i - from).MaxBy(k => rows[k].Server!.Value);
-                list.Add(new Episode(rows[from].T, rows[i - 1].T, rows[worst].Server!.Value, su, rows[worst].Internet));
-            }
+            if (from >= 0 && end - from >= MinSeconds) list.Add(new Episode(rows[from].T, rows[end - 1].T, rows[worst].Server!.Value, usual, rows[worst].Internet));
             from = -1;
-            // this reading may start the next stretch (it broke the last one only by a gap in time)
-            if (i < rows.Count && Lagging(rows[i].Server, su, rows[i].Internet, iu)) from = i;
         }
+        for (var i = 0; i < rows.Count; i++)
+        {
+            var r = rows[i];
+            var fresh = false;
+            while (cuts is not null && k < cuts.Count && r.T >= cuts[k]) { k++; fresh = true; }
+            if (fresh) srv.Clear();
+            Push(srv, r.Server);
+            Push(inet, r.Internet);
+            double? su = Usual(srv), iu = Usual(inet);
+            var lag = su is not null && iu is not null && Lagging(r.Server, su.Value, r.Internet, iu.Value);
+            // a stretch ends where the lag does, at a new match, or at a gap in the readings
+            if (from >= 0 && (!lag || fresh || r.T - rows[i - 1].T > 2)) Close(i);
+            if (!lag) continue;
+            if (from < 0) { from = i; worst = i; usual = su!.Value; }
+            else if (r.Server > rows[worst].Server) worst = i;
+        }
+        Close(rows.Count);
         return list;
+    }
+
+    private static void Push(Queue<double?> q, double? v)
+    {
+        q.Enqueue(v);
+        while (q.Count > Window) q.Dequeue();
     }
 }

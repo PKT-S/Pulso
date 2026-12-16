@@ -158,7 +158,7 @@ app.MapGet("/api/sessions/{id:long}/series", (long id, Db db, LiveService live) 
     // the server's lags, second by second (a 10 s average would hide them)
     var pings = db.Query("SELECT t, srv_ping, inet_ping FROM samples WHERE session_id=$id AND inet_ping IS NOT NULL ORDER BY t",
         r => (T: r.GetInt64(0), Server: Db.D(r, 1), Internet: Db.D(r, 2)), ("$id", id));
-    dto.ServerLags = Pulso.Agent.Net.ServerLag.Find(pings);
+    dto.ServerLags = Pulso.Agent.Net.ServerLag.Find(pings, Pulso.Agent.Sessions.Matches.Of(db, id).Skip(1).Select(m => m.From).ToList());
     if (dto.Server.All(v => v is null)) dto.Server.Clear();
     if (dto.Internet.All(v => v is null)) dto.Internet.Clear();
     dto.Events = db.Query("""

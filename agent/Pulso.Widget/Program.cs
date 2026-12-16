@@ -96,6 +96,8 @@ public sealed class Settings
     public bool UpdateCheck { get; set; } = true;
     /// <summary>The version whose card was answered «Ahora no»: not shown again (Ajustes keeps its link).</summary>
     public string? UpdateSkip { get; set; }
+    /// <summary>The last update already told of («v1.2.1 2026-12-20T18:03:11…»), so it is told once.</summary>
+    public string? UpdateTold { get; set; }
 
     private static readonly string File = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Pulso", "widget.json");
     private static readonly JsonSerializerOptions Json = new() { NumberHandling = System.Text.Json.Serialization.JsonNumberHandling.AllowNamedFloatingPointLiterals };

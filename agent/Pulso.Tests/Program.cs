@@ -280,6 +280,66 @@ Test("Tirones del servidor: solo cuando internet va bien, y de 2 s o más", () =
     Eq(0, Pulso.Agent.Net.ServerLag.Find(rows.Take(9).ToList()).Count, "sin lecturas suficientes, nada");
 });
 
+Test("Tirones del servidor: una partida en un servidor más lejano no es un tirón", () =>
+{
+    // two minutes at 17 ms, then a new match from 120 s on a server at 52 ms for half an hour (the session of 2026-12-04)
+    var rows = new List<(long T, double? Server, double? Internet)>();
+    for (var t = 0; t < 120; t++) rows.Add((t, 17 + t % 2, 12));
+    for (var t = 120; t < 1920; t++) rows.Add((t, 52 + t % 2, 12));
+    Eq(0, Pulso.Agent.Net.ServerLag.Find(rows, [118.5]).Count, "con el corte de la partida, ninguno");
+    var alone = Pulso.Agent.Net.ServerLag.Find(rows);
+    True(alone.Count == 1 && alone[0].End - alone[0].Start <= 35, $"sin el corte, como en directo: medio minuto como mucho ({string.Join(", ", alone.Select(l => l.End - l.Start))} s)");
+    // and a real lag inside the new match still counts, against that match's usual
+    rows[1000] = (1000, 140, 12); rows[1001] = (1001, 150, 12); rows[1002] = (1002, 130, 12);
+    var lags = Pulso.Agent.Net.ServerLag.Find(rows, [118.5]);
+    Eq(1, lags.Count, "el tirón de verdad");
+    Near(52.5, lags[0].Usual, 1, "lo normal de esa partida");
+});
+
+Test("Resultado de la última actualización", () =>
+{
+    var dir = Path.Combine(Path.GetTempPath(), "pulso-test-" + Guid.NewGuid().ToString("N"));
+    Directory.CreateDirectory(dir);
+    try
+    {
+        var f = Path.Combine(dir, "resultado.txt");
+        File.WriteAllText(f, "﻿version=v1.2.1\r\nfrom=v1.2.0\r\nwhen=2026-12-20T18:03:11Z\r\nresult=rolledback\r\ntext=La v1.2.1 no arrancó en este PC y se ha vuelto a la v1.2.0.\r\n");
+        var r = Pulso.Agent.Updates.Updater.ReadResult(f);
+        Eq("v1.2.1", r?.Version, "versión");
+        Eq("v1.2.0", r?.From, "desde");
+        Eq("rolledback", r?.Result, "resultado");
+        Eq<DateTimeOffset?>(new DateTimeOffset(2026, 12, 20, 18, 3, 11, TimeSpan.Zero), r?.When, "cuándo");
+        True(r?.Text?.StartsWith("La v1.2.1") == true, "texto");
+        File.WriteAllText(f, "version=v1.2.1\nresult=whatever\n");
+        Eq<object?>(null, Pulso.Agent.Updates.Updater.ReadResult(f), "un resultado que no conoce");
+        Eq<object?>(null, Pulso.Agent.Updates.Updater.ReadResult(Path.Combine(dir, "no.txt")), "sin archivo");
+    }
+    finally { Directory.Delete(dir, true); }
+});
+
+Test("Novedades de una release, en texto plano", () =>
+{
+    // the notes GitHub wrote for v1.2.0, and a hand-written list with links and marks
+    var gh = "## What's Changed\r\n* Fallos duros, bajada y actualizar en un clic by @BastianEG34 in https://github.com/PKT-S/Pulso/pull/5\r\n\r\n## New Contributors\r\n* @alguien made their first contribution in https://github.com/PKT-S/Pulso/pull/6\r\n\r\n**Full Changelog**: https://github.com/PKT-S/Pulso/compare/v1.1.0...v1.2.0";
+    var n = Pulso.Widget.Updates.Notes(gh);
+    Eq(1, n.Count, "una novedad");
+    Eq("Fallos duros, bajada y actualizar en un clic", n[0], "sin «by @… in https://…»");
+    var mine = Pulso.Widget.Updates.Notes("- **Volver atrás** si la nueva no arranca\n- El ping del [servidor](https://x.y/z), por partida\n- `uno`\n- dos\n- tres\n- cuatro");
+    Eq(4, mine.Count, "cuatro como mucho");
+    Eq("Volver atrás si la nueva no arranca", mine[0], "sin negrita");
+    Eq("El ping del servidor, por partida", mine[1], "el enlace deja sus palabras");
+    Eq(0, Pulso.Widget.Updates.Notes(null).Count, "sin notas");
+});
+
+Test("Incidencias de red de antes de la v1.2.0: veces lo normal, no Mb/s", () =>
+{
+    var old = new Pulso.Widget.NetLag { Cause = "busy", DownUsual = 8, DownMax = 400, UpUsual = 1, UpMax = 2, OldTraffic = true };
+    var text = old.Explain();
+    True(text.Contains("50 veces lo normal") && !text.Contains("Mb/s de bajada") && !text.Contains("400"), text);
+    var now = new Pulso.Widget.NetLag { Cause = "busy", DownUsual = 2, DownMax = 100, UpUsual = 0.3, UpMax = 0.5 };
+    True(now.Explain().Contains("100 Mb/s"), now.Explain());
+});
+
 Test("Aviso «el servidor va a tirones» y el de tu conexión, por separado", () =>
 {
     static Snapshot S(long sec, string net) => new()
