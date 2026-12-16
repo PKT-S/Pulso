@@ -37,12 +37,10 @@ public sealed partial class LiveService
             if (_events.Count > 20) _events.RemoveAt(_events.Count - 1);
         }
         var mem = _mem.Current;
-        var tight = mem is { Available: { } av, Total: { } tot } && tot > 0 && av / tot < 0.15
-                    || mem is { Commit: { } cm, CommitLimit: { } cl } && cl > 0 && cm / cl > 0.9;
         var other = _mem.TopOther;
         var gpu = _reading?.Gpu;
         var p = new Pending(f, median, id, now, _hub.Last.Precise, _net.CurrentPing, _net.RecentMedian(), _net.Server?.ToString() ?? "1.1.1.1",
-            gpu?.Vram, gpu?.VramTotal, _mem.GameHardFaults, tight, other is { Gb: >= 1 } o ? $"{o.Name} ocupaba {o.Gb:0.0} GB" : null, mem.Available,
+            gpu?.Vram, gpu?.VramTotal, _mem.GameHardFaults, mem.Tight, other is { Gb: >= 1 } o ? $"{o.Name} ocupaba {o.Gb:0.0} GB" : null, mem.Available,
             _net.Rate.Down, _net.Rate.Up, _net.Pings.Internet, _net.Usual.Internet);
         lock (_pendLock) { if (_pending.Count < 64) _pending.Add(p); }
     }
@@ -137,12 +135,12 @@ public sealed partial class LiveService
             if (p.RamTight)
             {
                 cause = "Falta de RAM";
-                detail = $"el juego leía {hf:0} páginas/s del disco y quedaban {p.RamAvailable:0.0} GB libres" + (p.RamOther is { } ro ? $" ({ro})" : "");
+                detail = $"el juego leía del disco {hf:0} veces/s y quedaban {p.RamAvailable:0.0} GB libres" + (p.RamOther is { } ro ? $" ({ro})" : "");
             }
             else
             {
                 cause = "Carga desde disco";
-                detail = $"el juego leía {hf:0} páginas/s de sus archivos (sobraba RAM): carga de zona o streaming";
+                detail = $"el juego leía sus archivos del disco {hf:0} veces/s (sobraba RAM): carga de zona o streaming";
             }
         }
         else if (cb is { } c && c >= ms * 0.8)

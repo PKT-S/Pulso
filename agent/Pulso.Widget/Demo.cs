@@ -75,7 +75,7 @@ public sealed partial class WidgetWindow
                 },
                 ram = new
                 {
-                    used = H(19.8, 19.8, 27.4), total = 32, available = H(12.1, 12.1, 4.6), modified = 0.12, standby = H(10.4, 10.4, 3.9), free = H(1.7, 1.7, 0.6), commit = H(26.3, 26.3, 35.2), commitLimit = 40.9, hardFaults = H(0, 140, 430),
+                    used = H(19.8, 19.8, 27.4), total = 32, available = H(12.1, 12.1, 4.6), modified = 0.12, standby = H(10.4, 10.4, 3.9), free = H(1.7, 1.7, 0.6), commit = H(26.3, 26.3, 35.2), commitLimit = 40.9, hardFaults = H(4100, 140, 430), tight = heat == 2, faultsTop = new { name = idle ? "QuickSFV.EXE" : "deadlock.exe", perSecond = H(4090, 140, 430) },
                     game = new { name = "deadlock.exe", gb = H(5.12, 21.3, 26.4), hardFaults = H(0, 140, 430), peak = H(5.65, 21.8, 26.9), history = gameH, step = 10 },
                     topOther = new { name = "chrome.exe", gb = 2.39, count = 24 },
                     modules = new[]

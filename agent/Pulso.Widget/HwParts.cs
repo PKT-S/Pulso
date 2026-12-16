@@ -120,9 +120,25 @@ public static class HwParts
     [
         (0, "RAM casi llena", Palette.Warn, "El 90 % de la RAM o más en uso: Windows empieza a mover memoria al disco."),
         (1, "Comprometida al límite", Palette.Neg, "La memoria pedida rozaba su límite (RAM + archivo de paginación): si se llega, los programas fallan o se cierran."),
-        (2, "Leyendo de disco por falta de RAM", Palette.Disk, "500 páginas por segundo o más traídas del disco (fallos duros): puede dar tirones."),
-        (3, "El juego paginando", Palette.Ram, "El juego leía su propia memoria del disco (50 fallos duros por segundo o más)."),
+        (2, "Leyendo de disco por falta de RAM", Palette.Disk, "300 fallos duros por segundo o más en todo el PC con la RAM al 85 % o más: puede dar tirones."),
+        (3, "El juego paginando", Palette.Ram, "50 fallos duros por segundo o más del juego, con la RAM igual de justa. Con RAM de sobra no cuenta: es el juego leyendo sus archivos."),
     ];
+
+    /// <summary>The small line of the «Fallos duros» gauge. Only with RAM running short are they paging; otherwise a
+    /// program is reading files.</summary>
+    public static string? FaultSub(double? faults, bool tight, bool game) => faults switch
+    {
+        null => null,
+        >= 300 when tight => "paginando",
+        >= 50 => "lee del disco",
+        _ => game ? "sin paginar" : null,
+    };
+
+    /// <summary>Without a game, who is behind many hard faults and whether RAM has anything to do with it.</summary>
+    public static string? FaultText(double? faults, bool tight, string? top) =>
+        faults is not >= 300 || string.IsNullOrEmpty(top) ? null
+        : tight ? $"Falta RAM: {Pretty(top)} espera al disco" : $"{Pretty(top)} lee archivos del disco: no es falta de RAM";
+
     public static readonly string[] MemKeys = ["ram_full", "commit_full", "hard_faults", "game_paging"];
 
     public static readonly (int Code, string Name, Color Tone, string What)[] DiskLimits =

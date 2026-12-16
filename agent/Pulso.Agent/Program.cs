@@ -119,16 +119,17 @@ app.MapGet("/api/icons/{exe}", (string exe, GameCatalog games, HttpContext ctx) 
     return Results.Bytes(icon.Data, icon.Type);
 });
 
-app.MapGet("/api/sessions/{id:long}/series", (long id, Db db) =>
+app.MapGet("/api/sessions/{id:long}/series", (long id, Db db, LiveService live) =>
 {
     const int step = 10;
     var dto = new SessionSeriesDto { Step = step };
-    foreach (var row in db.Query("""
+    foreach (var row in db.Query($"""
         SELECT t / 10 AS b, AVG(fps), AVG(gpu_temp), AVG(cpu_temp), AVG(ping), MAX(game_ram), MAX(ram_used), MAX(game_hf),
-               AVG(ccd0_load), AVG(ccd1_load), AVG(other_parked), AVG(game_ccd), AVG(srv_ping), AVG(inet_ping), AVG(away)
-        FROM samples WHERE session_id=$id GROUP BY b ORDER BY b
+               AVG(ccd0_load), AVG(ccd1_load), AVG(other_parked), AVG(game_ccd), AVG(srv_ping), AVG(inet_ping), AVG(away),
+               MAX(CASE WHEN {RamInfo.TightSql} THEN game_hf WHEN game_hf IS NOT NULL THEN 0 END)
+        FROM samples x WHERE session_id=$id GROUP BY b ORDER BY b
         """, r => (B: r.GetInt64(0), Fps: Db.D(r, 1), Gpu: Db.D(r, 2), Cpu: Db.D(r, 3), Ping: Db.D(r, 4), Gr: Db.D(r, 5), Ru: Db.D(r, 6), Hf: Db.D(r, 7),
-                   C0: Db.D(r, 8), C1: Db.D(r, 9), Op: Db.D(r, 10), Gc: Db.D(r, 11), Sp: Db.D(r, 12), Ip: Db.D(r, 13), Aw: Db.D(r, 14)), ("$id", id)))
+                   C0: Db.D(r, 8), C1: Db.D(r, 9), Op: Db.D(r, 10), Gc: Db.D(r, 11), Sp: Db.D(r, 12), Ip: Db.D(r, 13), Aw: Db.D(r, 14), Pg: Db.D(r, 15)), ("$id", id), ("$rt", live.Current.Ram.Total ?? 0)))
     {
         dto.T.Add(row.B * step);
         dto.Fps.Add(row.Fps is null ? null : Math.Round(row.Fps.Value, 1));
@@ -138,6 +139,7 @@ app.MapGet("/api/sessions/{id:long}/series", (long id, Db db) =>
         dto.GameRam.Add(row.Gr is null ? null : Math.Round(row.Gr.Value, 2));
         dto.Ram.Add(row.Ru is null ? null : Math.Round(row.Ru.Value, 1));
         dto.HardFaults.Add(row.Hf is null ? null : Math.Round(row.Hf.Value));
+        dto.Paging.Add(row.Pg is null ? null : Math.Round(row.Pg.Value));
         dto.Ccd0.Add(row.C0 is null ? null : Math.Round(row.C0.Value, 1));
         dto.Ccd1.Add(row.C1 is null ? null : Math.Round(row.C1.Value, 1));
         dto.OtherParked.Add(row.Op is null ? null : Math.Round(row.Op.Value, 2));

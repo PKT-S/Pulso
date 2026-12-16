@@ -121,6 +121,8 @@ public sealed class HwLimitsData
     public double? Fig(string k) => Figures.TryGetValue(k, out var v) ? v : null;
     /// <summary>Memory and disk: seconds measured, with each limit, since when; and both as they are now.</summary>
     public int MemSeconds { get; init; }
+    /// <summary>Of those, the ones with the whole PC's hard faults counted.</summary>
+    public int FaultSeconds { get; init; }
     public int DiskSeconds { get; init; }
     public Dictionary<string, int> Mem { get; init; } = [];
     public Dictionary<string, int> Disk { get; init; } = [];
@@ -179,7 +181,9 @@ public sealed class SeriesData
     public double?[] Ping { get; init; } = [];
     public double?[] GameRam { get; init; } = [];
     public double?[] Ram { get; init; } = [];
+    /// <summary>The game's hard faults per second, and only those with RAM running short (the rest: reading its files).</summary>
     public double?[] HardFaults { get; init; } = [];
+    public double?[] Paging { get; init; } = [];
     public double?[] Ccd0 { get; init; } = [];
     public double?[] Ccd1 { get; init; } = [];
     public double?[] OtherParked { get; init; } = [];
@@ -354,7 +358,7 @@ public static class History
                 d = new SeriesData
                 {
                     Step = step, T = t, Fps = Col("fps"), Gpu = Col("gpu"), Cpu = Col("cpu"), Ping = Col("ping"), GameRam = Col("gameRam"), Ram = Col("ram"),
-                    HardFaults = Col("hardFaults"), Ccd0 = Col("ccd0"), Ccd1 = Col("ccd1"), OtherParked = Col("otherParked"), GameCcd = Col("gameCcd"), Events = events,
+                    HardFaults = Col("hardFaults"), Paging = Col("paging"), Ccd0 = Col("ccd0"), Ccd1 = Col("ccd1"), OtherParked = Col("otherParked"), GameCcd = Col("gameCcd"), Events = events,
                     Server = Col("server"), Internet = Col("internet"), Away = Col("away"),
                     ServerLags = r.A("serverLags").Select(e => new ServerLagSpan(e.N("start") ?? 0, e.N("end") ?? 0, e.N("peak") ?? 0, e.N("usual") ?? 0, e.N("internet"))).ToList(),
                 };
@@ -441,7 +445,7 @@ public static class History
                 Figures = r.O("figures") is { ValueKind: JsonValueKind.Object } f ? f.EnumerateObject().Where(p => p.Value.ValueKind == JsonValueKind.Number).ToDictionary(p => p.Name, p => p.Value.GetDouble()) : [],
                 Since = r.N("since") is { } ms ? DateTimeOffset.FromUnixTimeMilliseconds((long)ms).LocalDateTime : null,
                 Procs = r.A("procs").Select(p => (p.S("name") ?? "?", p.N("normal") ?? 0, p.N("atStutters") ?? 0, (int)(p.N("flagged") ?? 0), (int)(p.N("sessions") ?? 0))).ToList(),
-                MemSeconds = (int)(r.N("memSeconds") ?? 0), DiskSeconds = (int)(r.N("diskSeconds") ?? 0),
+                MemSeconds = (int)(r.N("memSeconds") ?? 0), FaultSeconds = (int)(r.N("faultSeconds") ?? 0), DiskSeconds = (int)(r.N("diskSeconds") ?? 0),
                 Mem = Ints(r.O("mem")), Disk = Ints(r.O("disk")),
                 MemSince = r.N("memSince") is { } ms2 ? DateTimeOffset.FromUnixTimeMilliseconds((long)ms2).LocalDateTime : null,
                 RamTotal = r.O("ram").N("total"), CommitLimit = r.O("ram").N("commitLimit"), CommitPeak = r.O("ram").N("commitPeak"), Compressed = r.O("ram").N("compressed"),
