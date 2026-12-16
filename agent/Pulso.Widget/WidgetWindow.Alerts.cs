@@ -24,7 +24,10 @@ public sealed partial class WidgetWindow
     private bool _updateAsking;
     private string? _updateShown; // the version the card told of: a newer one released meanwhile is told too
     private UpdateCard? _updateCard;
-    public (string Tag, DateTime? Published)? NewerVersion { get; private set; }
+    public Release? NewerVersion { get; private set; }
+    /// <summary>The agent can install updates itself (an installed release with the signature key, as administrator).</summary>
+    public bool CanInstallUpdate { get; private set; }
+    private bool _updating;
 
     /// <summary>Asks a minute after opening and then twice a day; tells of each version once per run, out of a game,
     /// unless it was answered «Ahora no».</summary>
@@ -33,8 +36,16 @@ public sealed partial class WidgetWindow
         // Test aid: PULSO_WIDGET_DEMO_UPDATE=v1.0.1 with a demo shows the card at once (nothing is asked to GitHub).
         if (Program.Demo)
         {
+            // PULSO_WIDGET_DEMO_UPDATE_STATE=progress|failed|download shows the card in that state.
             if (Environment.GetEnvironmentVariable("PULSO_WIDGET_DEMO_UPDATE") is { Length: > 0 } demo && demo != _updateShown && s.Game is null)
-            { _updateShown = demo; ShowUpdate(demo, DateTime.Now.AddDays(-1), "v1.0.0"); }
+            {
+                _updateShown = demo;
+                var state = Environment.GetEnvironmentVariable("PULSO_WIDGET_DEMO_UPDATE_STATE");
+                CanInstallUpdate = state != "download";
+                ShowUpdate(demo, DateTime.Now.AddDays(-1), "v1.0.0");
+                if (state == "progress") _updateCard?.Progress(Updates.Words(new AgentUpdate("downloading", demo, 42, null, null)), 0.42);
+                else if (state == "failed") _updateCard?.Failed("No se ha podido descargar: revisa la conexión y vuelve a intentarlo.");
+            }
             return;
         }
         if (Updates.Installed is null || !_set.UpdateCheck) return;
@@ -44,13 +55,73 @@ public sealed partial class WidgetWindow
             _updateAsking = true;
             _ = AskUpdates();
         }
-        if (NewerVersion is { } n && n.Tag != _updateShown && s.Game is null && n.Tag != _set.UpdateSkip) { _updateShown = n.Tag; ShowUpdate(n.Tag, n.Published, Updates.Installed); }
+        // A copy that installs updates itself waits for the version to be signed, which the agent requires.
+        if (NewerVersion is { } n && n.Tag != _updateShown && s.Game is null && n.Tag != _set.UpdateSkip && (n.Signed || !CanInstallUpdate))
+        { _updateShown = n.Tag; ShowUpdate(n.Tag, n.Published, Updates.Installed); }
     }
 
     private async Task AskUpdates()
     {
-        try { NewerVersion = await Updates.Newer(); }
-        finally { _updateAsked = DateTime.Now; _updateAsking = false; }
+        var again = TimeSpan.Zero;
+        try
+        {
+            NewerVersion = await Updates.Newer();
+            if (NewerVersion is not null) CanInstallUpdate = await Updates.AgentState() is { Unavailable: null };
+            // published but not signed yet: ask again in an hour, not in twelve
+            if (NewerVersion is { Signed: false } && CanInstallUpdate) again = TimeSpan.FromHours(11);
+        }
+        finally { _updateAsked = DateTime.Now - again; _updateAsking = false; }
+    }
+
+    /// <summary>«Actualizar» in Ajustes: the card, already installing.</summary>
+    public void UpdateNow()
+    {
+        if (NewerVersion is not { } n || Updates.Installed is null) return;
+        _updateShown = n.Tag;
+        ShowUpdate(n.Tag, n.Published, Updates.Installed);
+        if (CanInstallUpdate) _ = RunUpdate(_updateCard);
+    }
+
+    /// <summary>The agent installs it; the card (or, in a small widget, the line at the top) says how it goes until the
+    /// agent stops, then install.ps1 closes this widget and opens the new one; or it says why it could not.</summary>
+    private async Task RunUpdate(UpdateCard? card)
+    {
+        if (_updating) return;
+        _updating = true;
+        void Say(AgentUpdate u)
+        {
+            if (card is not null) card.Progress(Updates.Words(u), u.Phase == "downloading" ? (u.Percent ?? 0) / 100.0 : null);
+        }
+        void Fail(string why)
+        {
+            if (card is not null) card.Failed(why);
+            else _toast.Show(why, Palette.Warn, 12, "Descargar", () => { if (NewerVersion is { } n) Updates.Open(n.Tag); });
+        }
+        try
+        {
+            if (card is null) _toast.Show($"Actualizando Pulso a {NewerVersion?.Tag}: se cerrará unos segundos y volverá", Palette.Frames, 8);
+            else card.Progress("Preparando…", null);
+            var u = await Updates.Install();
+            if (u is null) { Fail("El agente no responde: vuelve a intentarlo en un momento."); return; }
+            var last = u;
+            while (true)
+            {
+                if (u.Phase == "failed") { Fail(u.Error ?? "No se ha podido actualizar."); return; }
+                if (u.Phase == "idle") { Fail("No se ha podido actualizar."); return; }
+                Say(u);
+                await Task.Delay(400);
+                var next = await Updates.AgentState();
+                // the agent has stopped to be replaced: install.ps1 takes over and opens Pulso again
+                if (next is null)
+                {
+                    if (last.Phase == "installing") Say(last);
+                    else Fail("El agente ha dejado de responder.");
+                    return;
+                }
+                last = u = next;
+            }
+        }
+        finally { _updating = false; }
     }
 
     private void ShowUpdate(string tag, DateTime? published, string installed)
@@ -58,19 +129,21 @@ public sealed partial class WidgetWindow
         // Too small for the card (the bar, the band): the line at the top says it instead.
         if (_layer is null || ActualWidth < 340 || ActualHeight < 250)
         {
-            _toast.Show($"Pulso {tag} ya está aquí", Palette.Frames, 20, "Descargar", () => Updates.Open(tag));
+            if (CanInstallUpdate) _toast.Show($"Pulso {tag} ya está aquí", Palette.Frames, 20, "Actualizar", () => _ = RunUpdate(null));
+            else _toast.Show($"Pulso {tag} ya está aquí", Palette.Frames, 20, "Descargar", () => Updates.Open(tag));
             return;
         }
         if (_updateCard is null)
         {
             var card = _updateCard = new UpdateCard();
+            card.Install += t => { if (!Program.Demo) _ = RunUpdate(card); };
             card.Download += t => { Updates.Open(t); _ = DropUpdateCard(card); };
             card.Later += t => { if (!Program.Demo) { _set.UpdateSkip = t; Save(); } _ = DropUpdateCard(card); };
             _layer.Children.Add(card.Scrim);
             _layer.Children.Add(card);
         }
         _updateCard.Scale = _mode == Mode.Full ? _scale : Math.Max(0.85, _scale);
-        _updateCard.Show(tag, published, installed);
+        _updateCard.Show(tag, published, installed, CanInstallUpdate);
     }
 
     /// <summary>Once it has slid away, the card leaves the window (its mark animates for as long as it is there).</summary>
@@ -125,7 +198,7 @@ public sealed partial class WidgetWindow
         if (_set.Alerts && _alerts.Check(s) is { } a) _toast.Show(a.Text, a.Tone, _set.AlertSeconds);
         PassClicks(_set.ClickThrough && s.Game is not null && !s.Background && !_interactive);
         WatchUpdates(s);
-        if (s.Game is not null && _updateCard is { Showing: true } uc) { uc.Hide(); _ = DropUpdateCard(uc); } // a game starts: out of the way
+        if (s.Game is not null && _updateCard is { Showing: true, Busy: false } uc) { uc.Hide(); _ = DropUpdateCard(uc); } // a game starts: out of the way
 
         if (s.Recording) { _wasRecording = true; _recGame = s.Game; return; }
         if (!_wasRecording) return;

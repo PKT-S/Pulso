@@ -16,6 +16,17 @@ En un PC con Windows 10/11 x64:
 2. **Solo para el camino B: el SDK de .NET 10** (unos 800 MB):
    `winget install Microsoft.DotNet.SDK.10 --architecture x64`
 3. Un clon del repositorio con la rama principal al día: `git pull`.
+4. **La clave de firma**, para que las copias instaladas se actualicen en un clic (hace falta el SDK de .NET 10):
+
+   ```powershell
+   dotnet run scripts/release-sign.cs -- new-key
+   ```
+
+   Pide una contraseña (12 caracteres o más), guarda la clave cifrada en `%APPDATA%\Pulso-release\release-key.p8` y
+   escribe su mitad pública en `agent/Pulso.Agent/Updates/ReleaseKey.cs`: haz commit de ese archivo antes de la
+   próxima release. **Guarda una copia de `release-key.p8` y de la contraseña fuera de este PC** (gestor de
+   contraseñas, USB). Si se pierden las dos, cada copia instalada tendrá que actualizarse a mano una vez a una
+   versión con una clave nueva.
 
 PresentMon no se descarga a mano: `scripts\build.ps1` lo baja y comprueba su SHA-256 la primera vez.
 
@@ -76,6 +87,20 @@ etiqueta nueva. La release lleva el ZIP, `SHA256SUMS.txt` y una atestación de o
 Una release hecha en local no lleva atestación de origen (solo GitHub Actions puede firmarla): para verificarla
 queda `SHA256SUMS.txt`.
 
+## Firmar la release (los dos caminos)
+
+Cuando la release ya está publicada, fírmala desde tu PC:
+
+```powershell
+git fetch --tags
+dotnet run scripts/release-sign.cs -- sign v1.2.0
+```
+
+Descarga el ZIP de la release y comprueba que coincide con su `SHA256SUMS.txt` y que se compiló del mismo commit al
+que apunta tu etiqueta `v1.2.0`. Si todo encaja, pide confirmación y la contraseña de la clave, y sube
+`Pulso-win-x64.zip.sig` a la release. Hasta entonces, los widgets que se actualizan solos no anuncian esa versión (lo
+vuelven a mirar cada hora). Solo se firman versiones normales `vX.Y.Z`: las *pre-release* no se instalan solas.
+
 ## Comprobar la release antes de anunciarla
 
 1. Descarga el ZIP con el enlace directo, `https://github.com/<dueño>/<repo>/releases/latest/download/Pulso-win-x64.zip`,
@@ -98,4 +123,7 @@ queda `SHA256SUMS.txt`.
 | `No .NET SDKs were found` | Instala el SDK de .NET 10 (ver *Antes de empezar*) |
 | `Fallaron N tests` | No se publica nada. Arregla, haz commit y usa una etiqueta nueva |
 | `Ya existe la release vX.Y.Z` | Ya está publicada (quizá por Actions). Bórrala en la web o usa otra versión |
+| `El ZIP se compiló del commit …, pero tu etiqueta … apunta a …` | No firmes: la release no es la de tu etiqueta. Revisa quién la publicó |
+| `No se pudo abrir la clave: ¿la contraseña es correcta?` | Contraseña equivocada, o `--key` apunta a otro archivo |
+| `Esta clave no es la de ReleaseKey.cs` | Estás usando otra clave: firma con la que corresponde al `ReleaseKey.cs` publicado |
 | *Smart App Control* no deja ejecutar las pruebas | El script se para: una release nunca sale con pruebas sin ejecutar. Desactívalo en ese PC o usa el camino A |

@@ -387,6 +387,60 @@ Test("Bajada leída de Windows: solo las tarjetas, sin los filtros de cada una",
     Eq(cards.Count, cards.Select(c => c.Luid).Distinct().Count(), "repetidas");
 });
 
+Test("Actualizar: solo una release firmada con la clave, para esa versión y ese ZIP", () =>
+{
+    using var key = System.Security.Cryptography.ECDsa.Create(System.Security.Cryptography.ECCurve.NamedCurves.nistP256);
+    using var other = System.Security.Cryptography.ECDsa.Create(System.Security.Cryptography.ECCurve.NamedCurves.nistP256);
+    var pub = Convert.ToBase64String(key.ExportSubjectPublicKeyInfo());
+    var zip = System.Security.Cryptography.SHA256.HashData("el zip"u8);
+    string Sign(System.Security.Cryptography.ECDsa k, string tag, byte[] hash)
+    {
+        var hex = Convert.ToHexStringLower(hash);
+        var s = k.SignData(Pulso.Agent.Updates.UpdateSignature.Message(tag, hex), System.Security.Cryptography.HashAlgorithmName.SHA256,
+                           System.Security.Cryptography.DSASignatureFormat.IeeeP1363FixedFieldConcatenation);
+        return $"{Pulso.Agent.Updates.UpdateSignature.Header}\ntag={tag}\nsha256={hex}\nsignature={Convert.ToBase64String(s)}\n";
+    }
+    bool V(string tag, byte[] hash, string sig, string key2) => Pulso.Agent.Updates.UpdateSignature.Verify(tag, hash, sig, key2);
+    var good = Sign(key, "v1.2.0", zip);
+    True(V("v1.2.0", zip, good, pub), "la buena");
+    True(V("v1.2.0", zip, good.Replace("\n", "\r\n"), pub), "con CRLF");
+    True(!V("v1.2.0", System.Security.Cryptography.SHA256.HashData("otro zip"u8), good, pub), "otro ZIP");
+    True(!V("v1.3.0", zip, good, pub), "la firma de la v1.2.0 presentada como v1.3.0");
+    True(!V("v1.3.0", zip, good.Replace("tag=v1.2.0", "tag=v1.3.0"), pub), "cambiando la versión del archivo");
+    True(!V("v1.2.0", zip, Sign(other, "v1.2.0", zip), pub), "firmada con otra clave");
+    True(!V("v1.2.0", zip, good, ""), "sin clave en el agente");
+    True(!V("v1.2.0", zip, "basura", pub), "basura");
+    True(!V("v1.2.0", zip, good + "extra=1\n", pub), "líneas de más");
+    True(!V("v1.2.0", zip, good.Replace("signature=", "signature=AAAA"), pub), "firma rota");
+    // versions: only stable ones, only forward
+    True(Pulso.Agent.Updates.UpdateSignature.IsNewer("v1.2.0", "v1.1.9"), "más nueva");
+    True(Pulso.Agent.Updates.UpdateSignature.IsNewer("v1.2.0", "v1.2.0-beta"), "la final de la beta instalada");
+    True(!Pulso.Agent.Updates.UpdateSignature.IsNewer("v1.2.0", "v1.2.0"), "la misma");
+    True(!Pulso.Agent.Updates.UpdateSignature.IsNewer("v1.1.0", "v1.2.0"), "nunca hacia atrás");
+    True(!Pulso.Agent.Updates.UpdateSignature.IsNewer("v1.3.0-beta", "v1.2.0"), "nunca una beta");
+});
+
+Test("Actualizar: el ZIP solo se desempaqueta dentro de su carpeta", () =>
+{
+    var dir = Path.Combine(Path.GetTempPath(), "pulso-test-unpack-" + Guid.NewGuid().ToString("N"));
+    Directory.CreateDirectory(dir);
+    try
+    {
+        var ok = Path.Combine(dir, "ok.zip");
+        using (var a = System.IO.Compression.ZipFile.Open(ok, System.IO.Compression.ZipArchiveMode.Create))
+            using (var w = new StreamWriter(a.CreateEntry("Pulso/dist/release.txt").Open())) w.Write("version=v1.2.0\n");
+        Pulso.Agent.Updates.Updater.Unpack(ok, Path.Combine(dir, "out"));
+        Eq("v1.2.0", Pulso.Agent.Updates.Updater.ReadInstalled(Path.Combine(dir, "out", "Pulso", "dist", "release.txt")), "release.txt");
+        var evil = Path.Combine(dir, "evil.zip");
+        using (var a = System.IO.Compression.ZipFile.Open(evil, System.IO.Compression.ZipArchiveMode.Create))
+            using (var w = new StreamWriter(a.CreateEntry("../fuera.txt").Open())) w.Write("x");
+        var refused = false;
+        try { Pulso.Agent.Updates.Updater.Unpack(evil, Path.Combine(dir, "out2")); } catch (Pulso.Agent.Updates.UpdateException) { refused = true; }
+        True(refused && !File.Exists(Path.Combine(dir, "fuera.txt")), "una entrada que sale de la carpeta");
+    }
+    finally { Directory.Delete(dir, recursive: true); }
+});
+
 Test("Fallos duros: solo son falta de RAM con la RAM justa", () =>
 {
     True(!new Pulso.Agent.RamInfo { Used = 15.5, Total = 32, Commit = 22, CommitLimit = 41 }.Tight, "16 GB libres");

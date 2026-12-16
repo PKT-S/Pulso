@@ -8,7 +8,10 @@
 #   4. Opens it.
 # Data stays in %ProgramData%\Pulso (readable by administrators only).
 # -Copy (and -Autostart) is the elevated step 3, which this script starts itself.
-param([switch]$Copy, [switch]$Autostart)
+# -Copy -Update is the one-click update: the agent (already administrator) runs the install.ps1 of the release it has
+# downloaded and checked (Updater.cs), with no window. It waits for the agent to stop, keeps a copy of the installed
+# version to put back if copying fails, opens Pulso again and writes what happened to %ProgramData%\Pulso\update\update.log.
+param([switch]$Copy, [switch]$Autostart, [switch]$Update)
 $ErrorActionPreference = 'Stop'
 $root = Resolve-Path (Join-Path $PSScriptRoot '..')
 $src = Join-Path $root 'dist\build'
@@ -89,12 +92,28 @@ function Install-Copy {
     # The widget first asked to close (WM_CLOSE): it gives back the strip of screen it may be keeping for itself.
     $w = Get-Widget
     if ($w) { $w | ForEach-Object { taskkill.exe /pid $_.Id 2>&1 | Out-Null }; Start-Sleep -Seconds 2 }
+    # Updating, the agent stops by itself once it has started this script (it saves the session it may be recording).
+    if ($Update) { Wait-Process -Name Pulso.Agent -Timeout 20 -ErrorAction SilentlyContinue }
     Get-Process Pulso.Agent -ErrorAction SilentlyContinue | Stop-Process -Force
     Get-Widget | Stop-Process -Force
     Start-Sleep -Milliseconds 800
+    # Updating, a copy of the version installed now, to put back if the copy below fails halfway (the agent's folder,
+    # administrators only).
+    $backup = Join-Path $env:ProgramData 'Pulso\update\anterior'
+    if ($Update -and (Test-Path "$dst\Pulso.Agent.exe")) {
+        robocopy $dst $backup /MIR /NFL /NDL /NJH /NJS /NP | Out-Null
+        if ($LASTEXITCODE -ge 8) { throw "No se pudo guardar una copia de la versión instalada (robocopy $LASTEXITCODE)" }
+    }
     # Data only (no ACLs copied): the folder inherits Program Files' permissions (administrators write, users read).
     robocopy $src $dst /MIR /NFL /NDL /NJH /NJS /NP | Out-Null
-    if ($LASTEXITCODE -ge 8) { throw "robocopy falló ($LASTEXITCODE)" }
+    if ($LASTEXITCODE -ge 8) {
+        $code = $LASTEXITCODE
+        if ($Update -and (Test-Path "$backup\Pulso.Agent.exe")) {
+            robocopy $backup $dst /MIR /NFL /NDL /NJH /NJS /NP | Out-Null
+            throw "robocopy falló ($code); se ha vuelto a la versión anterior"
+        }
+        throw "robocopy falló ($code)"
+    }
     # A release unzipped by Explorer carries the "downloaded from the internet" mark on every file, and robocopy keeps
     # it. Once installed it is the same as a build compiled here, which has no mark (PresentMon was checked above).
     if ($release) { Get-ChildItem $dst -Recurse -File | Unblock-File }
@@ -120,6 +139,31 @@ function Install-Copy {
         & "$PSScriptRoot\install-autostart.ps1" | Out-Null
         Start-ScheduledTask -TaskName 'Pulso'
     }
+}
+
+# After an update, done or not: the agent and the widget open again, with no prompt.
+function Restart-Pulso {
+    if (-not (Get-Process Pulso.Agent -ErrorAction SilentlyContinue)) {
+        if (Get-ScheduledTask -TaskName 'Pulso' -ErrorAction SilentlyContinue) { Start-ScheduledTask -TaskName 'Pulso' }
+        else { Start-Process (Join-Path $dst 'Pulso.Agent.exe') -WorkingDirectory $dst }
+    }
+    # The widget only once the agent listens: otherwise it would start one itself, with Windows' permission prompt.
+    for ($i = 0; $i -lt 60 -and -not (Test-Path '\\.\pipe\Pulso.Agent'); $i++) { Start-Sleep -Milliseconds 500 }
+    # Through Explorer, which opens it as the signed-in user, never as administrator.
+    if (Test-Path $lnk) { Start-Process (Join-Path $env:SystemRoot 'explorer.exe') -ArgumentList "`"$lnk`"" }
+}
+
+if ($Copy -and $Update) {
+    $log = Join-Path $env:ProgramData 'Pulso\update\update.log'
+    function Log([string]$text) { Add-Content -Path $log -Encoding UTF8 -Value "$((Get-Date).ToString('yyyy-MM-dd HH:mm:ss')) $text" }
+    $version = (Get-Content (Join-Path $root 'dist\release.txt') | Where-Object { $_ -like 'version=*' }) -replace '^version=', ''
+    Log "Actualizando a $version"
+    $code = 0
+    try { Install-Copy; Log 'Instalada' }
+    catch { Log "No se pudo instalar: $($_.Exception.Message)"; $code = 1 }
+    try { Restart-Pulso } catch { Log "No se pudo volver a abrir Pulso: $($_.Exception.Message)" }
+    Remove-Item (Join-Path $env:ProgramData 'Pulso\update\anterior') -Recurse -Force -ErrorAction SilentlyContinue
+    exit $code
 }
 
 if ($Copy) {

@@ -11,6 +11,7 @@ using Pulso.Agent.Net;
 using Pulso.Agent.Sensors;
 using Pulso.Agent.Sessions;
 using Pulso.Agent.Storage;
+using Pulso.Agent.Updates;
 
 
 // As administrator, only from a folder ordinary users cannot write (see Security.cs).
@@ -61,6 +62,7 @@ builder.Services.AddSingleton<LiveHistory>();
 builder.Services.AddSingleton<NetIncidents>();
 builder.Services.AddSingleton<ProcessLog>();
 builder.Services.AddSingleton<LiveService>();
+builder.Services.AddSingleton<Updater>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<LiveService>());
 
 var app = builder.Build();
@@ -93,6 +95,10 @@ app.MapGet("/api/status", (LiveService live, PresentMonReader pm) =>
         db = Db.File,
     };
 });
+
+// «Actualizar»: the newest signed release, downloaded, checked and installed by the agent (Updates/Updater.cs).
+app.MapGet("/api/update", (Updater u) => u.State);
+app.MapPost("/api/update", (Updater u) => u.Start());
 
 app.MapGet("/api/sessions", (Db db) => db.Query("""
     SELECT s.id, s.exe, COALESCE(g.name, s.game), s.start_ms, s.end_ms, s.fps, s.low1, s.low01, s.gpu_max, s.cpu_max, s.ping_avg, s.stutters,
