@@ -28,6 +28,7 @@ public sealed partial class WidgetWindow
     /// <summary>The agent can install updates itself (an installed release with the signature key, as administrator).</summary>
     public bool CanInstallUpdate { get; private set; }
     private bool _updating;
+    private bool _resultAsked;
 
     /// <summary>Asks a minute after opening and then twice a day; tells of each version once per run, out of a game,
     /// unless it was answered «Ahora no».</summary>
@@ -42,14 +43,18 @@ public sealed partial class WidgetWindow
                 _updateShown = demo;
                 var state = Environment.GetEnvironmentVariable("PULSO_WIDGET_DEMO_UPDATE_STATE");
                 CanInstallUpdate = state != "download";
-                ShowUpdate(demo, DateTime.Now.AddDays(-1), "v1.0.0");
+                ShowUpdate(demo, DateTime.Now.AddDays(-1), "v1.0.0",
+                    ["Fallos duros de verdad: solo en rojo cuando falta RAM", "La bajada y la subida, sin contar cuatro veces la misma tarjeta", "Actualizar en un clic, solo con releases firmadas"]);
                 if (state == "progress") _updateCard?.Progress(Updates.Words(new AgentUpdate("downloading", demo, 42, null, null)), 0.42);
                 else if (state == "failed") _updateCard?.Failed("No se ha podido descargar: revisa la conexión y vuelve a intentarlo.");
             }
             return;
         }
-        if (Updates.Installed is null || !_set.UpdateCheck) return;
+        if (Updates.Installed is null) return;
         var now = DateTime.Now;
+        // how the last update went, once, a few seconds after opening (install.ps1 opens this widget right after it)
+        if (!_resultAsked && now - _openedAt > TimeSpan.FromSeconds(4)) { _resultAsked = true; _ = TellLastUpdate(); }
+        if (!_set.UpdateCheck) return;
         if (!_updateAsking && now - _openedAt > TimeSpan.FromSeconds(60) && now - _updateAsked > TimeSpan.FromHours(12))
         {
             _updateAsking = true;
@@ -57,7 +62,19 @@ public sealed partial class WidgetWindow
         }
         // A copy that installs updates itself waits for the version to be signed, which the agent requires.
         if (NewerVersion is { } n && n.Tag != _updateShown && s.Game is null && n.Tag != _set.UpdateSkip && (n.Signed || !CanInstallUpdate))
-        { _updateShown = n.Tag; ShowUpdate(n.Tag, n.Published, Updates.Installed); }
+        { _updateShown = n.Tag; ShowUpdate(n.Tag, n.Published, Updates.Installed, n.Notes); }
+    }
+
+    /// <summary>An update that ended in the last ten minutes, told once: done, or why not and which version is back.</summary>
+    private async Task TellLastUpdate()
+    {
+        if (await Updates.AgentState() is not { Last: { When: { } when } last }) return;
+        var stamp = $"{last.Version} {when:o}";
+        if (DateTime.Now - when > TimeSpan.FromMinutes(10) || _set.UpdateTold == stamp) return;
+        _set.UpdateTold = stamp;
+        Save();
+        if (last.Result == "ok") _toast.Show($"Pulso {last.Version} instalado", Palette.Frames, 8);
+        else _toast.Show(last.Words, Palette.Warn, 20, "Descargar", () => Updates.Open(last.Version));
     }
 
     private async Task AskUpdates()
@@ -78,7 +95,7 @@ public sealed partial class WidgetWindow
     {
         if (NewerVersion is not { } n || Updates.Installed is null) return;
         _updateShown = n.Tag;
-        ShowUpdate(n.Tag, n.Published, Updates.Installed);
+        ShowUpdate(n.Tag, n.Published, Updates.Installed, n.Notes);
         if (CanInstallUpdate) _ = RunUpdate(_updateCard);
     }
 
@@ -124,7 +141,7 @@ public sealed partial class WidgetWindow
         finally { _updating = false; }
     }
 
-    private void ShowUpdate(string tag, DateTime? published, string installed)
+    private void ShowUpdate(string tag, DateTime? published, string installed, IReadOnlyList<string>? notes = null)
     {
         // Too small for the card (the bar, the band): the line at the top says it instead.
         if (_layer is null || ActualWidth < 340 || ActualHeight < 250)
@@ -143,7 +160,7 @@ public sealed partial class WidgetWindow
             _layer.Children.Add(card);
         }
         _updateCard.Scale = _mode == Mode.Full ? _scale : Math.Max(0.85, _scale);
-        _updateCard.Show(tag, published, installed, CanInstallUpdate);
+        _updateCard.Show(tag, published, installed, CanInstallUpdate, notes);
     }
 
     /// <summary>Once it has slid away, the card leaves the window (its mark animates for as long as it is there).</summary>

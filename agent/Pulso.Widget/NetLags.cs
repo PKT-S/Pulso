@@ -37,6 +37,9 @@ public sealed class NetLag
     public double? UpMax { get; init; }
     public double? CpuMax { get; init; }
     public List<NetLagProc> Procs { get; init; } = [];
+    /// <summary>Saved before v1.2.0, when Pulso counted each network card's traffic several times over: its Mb/s are
+    /// not shown, only how many times over its usual it went (that holds).</summary>
+    public bool OldTraffic { get; init; }
 
     public double Seconds => Math.Max(1, (End - Start).TotalSeconds);
 
@@ -69,9 +72,19 @@ public sealed class NetLag
         switch (Cause)
         {
             case "busy":
-                var dir = (DownMax ?? 0) >= 20 && (DownMax ?? 0) >= 3 * Math.Max(1, DownUsual ?? 0) ? $"bajada a {Palette.Num(DownMax, 0)} Mb/s (lo normal, {Palette.Num(DownUsual, 1)})"
-                    : $"subida a {Palette.Num(UpMax, 1)} Mb/s (lo normal, {Palette.Num(UpUsual, 1)})";
-                parts.Add($"Tu línea iba llena: {dir}, y el ping subió con ella.");
+                var down = (DownMax ?? 0) >= 20 && (DownMax ?? 0) >= 3 * Math.Max(1, DownUsual ?? 0);
+                if (OldTraffic)
+                {
+                    var (max, usual) = down ? (DownMax ?? 0, DownUsual ?? 0) : (UpMax ?? 0, UpUsual ?? 0);
+                    var times = usual >= 0.1 ? $"llegó a {Palette.Num(max / usual, 0)} veces lo normal" : "se disparó sobre lo normal";
+                    parts.Add($"Tu línea iba llena: la {(down ? "bajada" : "subida")} {times}, y el ping subió con ella. Es de antes de la v1.2.0, que contaba la red varias veces: por eso no salen los Mb/s.");
+                }
+                else
+                {
+                    var dir = down ? $"bajada a {Palette.Num(DownMax, 0)} Mb/s (lo normal, {Palette.Num(DownUsual, 1)})"
+                        : $"subida a {Palette.Num(UpMax, 1)} Mb/s (lo normal, {Palette.Num(UpUsual, 1)})";
+                    parts.Add($"Tu línea iba llena: {dir}, y el ping subió con ella.");
+                }
                 if (top is not null) parts.Add($"Lo que más usaba la red: {top.Name} ({Palette.Num(top.Down, 1)} Mb/s de bajada, {Palette.Num(top.Up, 1)} de subida).");
                 break;
             case "local":
@@ -106,6 +119,7 @@ public sealed class NetLag
         GwUsual = e.N("gwUsual"), GwPeak = e.N("gwPeak"), InetUsual = e.N("inetUsual"), InetPeak = e.N("inetPeak"), SrvUsual = e.N("srvUsual"), SrvPeak = e.N("srvPeak"),
         LostInet = (int)(e.N("lostInet") ?? 0), LostSrv = (int)(e.N("lostSrv") ?? 0),
         DownUsual = e.N("downUsual"), UpUsual = e.N("upUsual"), DownMax = e.N("downMax"), UpMax = e.N("upMax"), CpuMax = e.N("cpuMax"),
+        OldTraffic = e.TryGetProperty("oldTraffic", out var old) && old.ValueKind == JsonValueKind.True,
         Procs = e.A("procs").Select(p => new NetLagProc(p.S("name") ?? "?", p.N("down") ?? 0, p.N("up") ?? 0)).ToList(),
     }).ToList();
 }

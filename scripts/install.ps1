@@ -10,7 +10,8 @@
 # -Copy (and -Autostart) is the elevated step 3, which this script starts itself.
 # -Copy -Update is the one-click update: the agent (already administrator) runs the install.ps1 of the release it has
 # downloaded and checked (Updater.cs), with no window. It waits for the agent to stop, keeps a copy of the installed
-# version to put back if copying fails, opens Pulso again and writes what happened to %ProgramData%\Pulso\update\update.log.
+# version, opens Pulso again and puts the copy back if the copy fails or the new agent does not answer. What happened
+# goes to %ProgramData%\Pulso\update\update.log, and how it ended to resultado.txt, which the widget shows.
 param([switch]$Copy, [switch]$Autostart, [switch]$Update)
 $ErrorActionPreference = 'Stop'
 $root = Resolve-Path (Join-Path $PSScriptRoot '..')
@@ -141,28 +142,71 @@ function Install-Copy {
     }
 }
 
-# After an update, done or not: the agent and the widget open again, with no prompt.
-function Restart-Pulso {
+# After an update, done or not: the agent starts again, with no prompt. True if it answers: its pipe within 30 s, and
+# still there 10 s later (a version Smart App Control blocks, or that fails as it starts, never gets that far).
+function Start-Agent {
     if (-not (Get-Process Pulso.Agent -ErrorAction SilentlyContinue)) {
         if (Get-ScheduledTask -TaskName 'Pulso' -ErrorAction SilentlyContinue) { Start-ScheduledTask -TaskName 'Pulso' }
         else { Start-Process (Join-Path $dst 'Pulso.Agent.exe') -WorkingDirectory $dst }
     }
-    # The widget only once the agent listens: otherwise it would start one itself, with Windows' permission prompt.
     for ($i = 0; $i -lt 60 -and -not (Test-Path '\\.\pipe\Pulso.Agent'); $i++) { Start-Sleep -Milliseconds 500 }
-    # Through Explorer, which opens it as the signed-in user, never as administrator.
+    if (-not (Test-Path '\\.\pipe\Pulso.Agent')) { return $false }
+    Start-Sleep -Seconds 10
+    return [bool]((Get-Process Pulso.Agent -ErrorAction SilentlyContinue) -and (Test-Path '\\.\pipe\Pulso.Agent'))
+}
+
+# The widget, only once the agent listens (otherwise it would start one itself, with Windows' permission prompt), and
+# through Explorer, which opens it as the signed-in user, never as administrator.
+function Open-Widget {
     if (Test-Path $lnk) { Start-Process (Join-Path $env:SystemRoot 'explorer.exe') -ArgumentList "`"$lnk`"" }
 }
 
+function Get-Version([string]$file) {
+    (Get-Content $file -ErrorAction SilentlyContinue | Where-Object { $_ -like 'version=*' } | Select-Object -First 1) -replace '^version=', ''
+}
+
 if ($Copy -and $Update) {
-    $log = Join-Path $env:ProgramData 'Pulso\update\update.log'
+    $dir = Join-Path $env:ProgramData 'Pulso\update'
+    $log = Join-Path $dir 'update.log'
+    $backup = Join-Path $dir 'anterior'
     function Log([string]$text) { Add-Content -Path $log -Encoding UTF8 -Value "$((Get-Date).ToString('yyyy-MM-dd HH:mm:ss')) $text" }
-    $version = (Get-Content (Join-Path $root 'dist\release.txt') | Where-Object { $_ -like 'version=*' }) -replace '^version=', ''
-    Log "Actualizando a $version"
+    # How it ended, for the widget (Updater.cs reads it): ok, rolledback (the new one did not start, the old one is
+    # back) or failed (nothing changed); text says why, in words.
+    function Result([string]$result, [string]$text) {
+        Set-Content -Path (Join-Path $dir 'resultado.txt') -Encoding UTF8 -Value @(
+            "version=$version", "from=$from", "when=$((Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ'))", "result=$result", "text=$($text -replace '[\r\n]+', ' ')")
+    }
+    $version = Get-Version (Join-Path $root 'dist\release.txt')
+    $from = Get-Version (Join-Path $dst 'release.txt')
+    Log "Actualizando de $from a $version"
     $code = 0
-    try { Install-Copy; Log 'Instalada' }
-    catch { Log "No se pudo instalar: $($_.Exception.Message)"; $code = 1 }
-    try { Restart-Pulso } catch { Log "No se pudo volver a abrir Pulso: $($_.Exception.Message)" }
-    Remove-Item (Join-Path $env:ProgramData 'Pulso\update\anterior') -Recurse -Force -ErrorAction SilentlyContinue
+    $installed = $false
+    try { Install-Copy; $installed = $true; Log 'Copiada' }
+    catch { $why = $_.Exception.Message; Log "No se pudo instalar: $why" }
+    try {
+        if (-not $installed) {
+            $null = Start-Agent
+            Result 'failed' "No se pudo instalar la ${version}: $why"
+            $code = 1
+        }
+        elseif (Start-Agent) { Log 'El agente nuevo responde'; Result 'ok' '' }
+        elseif (Test-Path "$backup\Pulso.Agent.exe") {
+            Log 'El agente nuevo no responde: vuelvo a la versión anterior'
+            Get-Process Pulso.Agent -ErrorAction SilentlyContinue | Stop-Process -Force
+            Start-Sleep -Milliseconds 800
+            robocopy $backup $dst /MIR /NFL /NDL /NJH /NJS /NP | Out-Null
+            $back = $LASTEXITCODE -lt 8
+            Log $(if ($back) { "Vuelta a la $from" } else { "No se pudo volver a la anterior (robocopy $LASTEXITCODE)" })
+            $null = Start-Agent
+            Result $(if ($back) { 'rolledback' } else { 'failed' }) $(if ($back) { "La $version no arrancó en este PC y se ha vuelto a la $from." }
+                                                                      else { "La $version no arrancó en este PC y no se pudo volver a la ${from}: instálala a mano." })
+            $code = 2
+        }
+        else { Log 'El agente nuevo no responde'; Result 'failed' "La $version no arrancó en este PC."; $code = 2 }
+        Open-Widget
+    }
+    catch { Log "No se pudo volver a abrir Pulso: $($_.Exception.Message)" }
+    Remove-Item $backup -Recurse -Force -ErrorAction SilentlyContinue
     exit $code
 }
 

@@ -45,6 +45,9 @@ public sealed class NetIncidents
               lost_inet INTEGER, lost_srv INTEGER, down_usual REAL, up_usual REAL, down_max REAL, up_max REAL, cpu_max REAL, procs TEXT)
             """);
         _db.Exec("CREATE INDEX IF NOT EXISTS net_events_start ON net_events(start)");
+        // 1 on lags saved since v1.2.0, whose traffic counts each network card once. Older ones (null) counted it once
+        // per filter on the card too, 4 times or more: their Mb/s are wrong, only how many times over its usual holds.
+        _db.AddColumn("net_events", "line", "INTEGER");
         try { _db.Exec("DELETE FROM net_events WHERE start < $f", ("$f", DateTimeOffset.UtcNow.AddDays(-365).ToUnixTimeSeconds())); } catch { /* next start */ }
     }
 
@@ -125,8 +128,8 @@ public sealed class NetIncidents
         {
             _db.Exec("""
                 INSERT INTO net_events(start, end, exe, session_id, server, link, cause, gw_usual, gw_peak, inet_usual, inet_peak, srv_usual, srv_peak,
-                  lost_inet, lost_srv, down_usual, up_usual, down_max, up_max, cpu_max, procs)
-                VALUES ($s, $e, $x, $sid, $srv, $l, $c, $gu, $gp, $iu, $ip, $su, $sp, $li, $ls, $du, $uu, $dm, $um, $cpu, $pr)
+                  lost_inet, lost_srv, down_usual, up_usual, down_max, up_max, cpu_max, procs, line)
+                VALUES ($s, $e, $x, $sid, $srv, $l, $c, $gu, $gp, $iu, $ip, $su, $sp, $li, $ls, $du, $uu, $dm, $um, $cpu, $pr, 1)
                 """,
                 ("$s", o.Start), ("$e", end), ("$x", o.Exe), ("$sid", o.Session), ("$srv", o.Server), ("$l", o.Link), ("$c", cause),
                 ("$gu", R(o.GwUsual)), ("$gp", R(o.GwPeak)), ("$iu", R(o.InetUsual)), ("$ip", R(o.InetPeak)), ("$su", R(o.SrvUsual)), ("$sp", R(o.SrvPeak)),
@@ -161,7 +164,7 @@ public sealed class NetIncidents
     /// <summary>The lags from <paramref name="from"/> (unix s), newest first, optionally of one game only.</summary>
     public List<NetEventDto> Since(long from, string? exe, int limit = 500) => _db.Query("""
         SELECT id, start, end, exe, session_id, server, link, cause, gw_usual, gw_peak, inet_usual, inet_peak, srv_usual, srv_peak,
-               lost_inet, lost_srv, down_usual, up_usual, down_max, up_max, cpu_max, procs
+               lost_inet, lost_srv, down_usual, up_usual, down_max, up_max, cpu_max, procs, line
         FROM net_events WHERE start >= $f AND ($x IS NULL OR lower(exe) = $x) ORDER BY start DESC LIMIT $n
         """, r => new NetEventDto
     {
@@ -171,6 +174,7 @@ public sealed class NetIncidents
         LostInet = r.IsDBNull(14) ? 0 : r.GetInt32(14), LostSrv = r.IsDBNull(15) ? 0 : r.GetInt32(15),
         DownUsual = Db.D(r, 16), UpUsual = Db.D(r, 17), DownMax = Db.D(r, 18), UpMax = Db.D(r, 19), CpuMax = Db.D(r, 20),
         Procs = r.IsDBNull(21) ? [] : JsonSerializer.Deserialize<List<NetProc>>(r.GetString(21), JsonOpts) ?? [],
+        OldTraffic = r.IsDBNull(22),
     }, ("$f", from), ("$x", exe?.ToLowerInvariant()), ("$n", limit));
 
     private static readonly JsonSerializerOptions JsonOpts = new() { PropertyNameCaseInsensitive = true };
@@ -202,4 +206,6 @@ public sealed class NetEventDto
     public double? UpMax { get; set; }
     public double? CpuMax { get; set; }
     public List<NetProc> Procs { get; set; } = [];
+    /// <summary>Saved before v1.2.0: its Mb/s were counted several times over (see the «line» column).</summary>
+    public bool OldTraffic { get; set; }
 }

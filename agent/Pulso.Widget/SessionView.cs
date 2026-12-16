@@ -56,7 +56,9 @@ public sealed class SessionView : Page
         H1.Text = g.Name; H1.Foreground = GradText(g.Color);
         title.Children.Add(H1);
         HeadLeft.Children.Insert(0, title);
-        HeadLeft.Children.Add(new TextBlock { Text = $"{Fmt.LongDate(s.Start)} · {Fmt.Clock(s.Start)}–{Fmt.Clock(s.End)}", FontSize = 13, Foreground = Palette.Brush(Palette.Muted), Margin = new Thickness(14, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center });
+        // when, and with which graphics driver (a new one may explain a session better or worse than usual)
+        var when = $"{Fmt.LongDate(s.Start)} · {Fmt.Clock(s.Start)}–{Fmt.Clock(s.End)}" + (s.Driver is { Length: > 0 } dv ? $" · driver {dv}" : "");
+        HeadLeft.Children.Add(new TextBlock { Text = when, FontSize = 13, Foreground = Palette.Brush(Palette.Muted), Margin = new Thickness(14, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center });
         Subline.Set("Cargando la sesión…");
         HeadRight.Children.Insert(0, new Btn("Comparar", () => nav.PickCompare(_s), icon: Icons.Stroke(Icons.Compare, Palette.Text, 13)));
         HeadRight.Children.Insert(0, new Btn("Imagen", SaveImage, icon: Icons.Stroke(Icons.Image, Palette.Text, 13)) { Margin = new Thickness(0, 0, 8, 0) });

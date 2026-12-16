@@ -46,6 +46,11 @@ git push origin v1.2.0
 En *Actions › Release* se ve el progreso. Si una prueba falla, no se publica nada: arregla, haz commit y usa una
 etiqueta nueva. La release lleva el ZIP, `SHA256SUMS.txt` y una atestación de origen firmada por GitHub.
 
+**Las novedades que ve el usuario** salen de las notas de la release: el widget enseña en la tarjeta de *Actualizar*
+hasta cuatro líneas que empiecen por `* ` o `- `, como texto (sin enlaces ni negritas, y sin el «by @… in https://…»
+que añade GitHub). Las notas automáticas dan el título de cada PR; para algo más claro, edita la release en GitHub y
+escribe tus propias líneas antes de firmarla (la firma cubre el ZIP, no las notas).
+
 ## B. En local, sin GitHub Actions
 
 1. Crea y sube la etiqueta, y sitúate en ella (sin cambios sin confirmar):

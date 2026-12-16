@@ -42,7 +42,8 @@ compilado en casa (ver [*Smart App Control*](#requisitos) más abajo).
 
 **Actualizar**: cuando sale una versión nueva, el widget te avisa con un botón *Actualizar*. Un clic: Pulso la
 descarga, comprueba su firma, se cierra unos segundos y vuelve ya actualizado, sin pedir permiso (tus sesiones y
-ajustes se conservan). Si vienes de la v1.1.0 o anterior, esta vez el botón es *Descargar*: descarga el ZIP y vuelve a
+ajustes se conservan). La tarjeta del aviso dice qué trae la versión nueva. Si la nueva no arranca en tu PC, Pulso
+vuelve solo a la que tenías y te lo dice; *Ajustes* enseña tu versión y cómo acabó la última actualización. Si vienes de la v1.1.0 o anterior, esta vez el botón es *Descargar*: descarga el ZIP y vuelve a
 abrir `Instalar Pulso.cmd`, y desde ahí ya se actualiza solo. El aviso se puede quitar en *Ajustes*.
 **Desinstalar**: `scripts\uninstall.cmd`, dentro de la carpeta descomprimida.
 
@@ -219,8 +220,9 @@ El agente corre como administrador, así que no debe poder usarse como puerta de
   firma con la clave pública que lleva dentro (`agent/Pulso.Agent/Updates/ReleaseKey.cs`). La clave privada está solo
   en el PC del mantenedor, cifrada con contraseña, así que ni con la cuenta de GitHub, ni con los servidores de
   descarga ni con tu conexión se puede colar una actualización. Firma esa versión exacta: no acepta una versión
-  anterior ni una beta. Si encaja, ejecuta el `install.ps1` de esa versión, que guarda una copia de la instalada para
-  volver a ella si la copia falla y deja lo que pasó en `%ProgramData%\Pulso\update\update.log`.
+  anterior ni una beta. Si encaja, ejecuta el `install.ps1` de esa versión, que guarda una copia de la instalada y vuelve a
+  ella si la copia falla o si el agente nuevo no responde a los 30 s. Lo que pasó queda en
+  `%ProgramData%\Pulso\update\update.log`, y cómo acabó en `resultado.txt`, que el widget enseña en *Ajustes*.
 - **Dependencias**: versiones exactas con al menos 14 días, archivo de bloqueo, auditoría y firmas verificadas
   (`dotnet list package --vulnerable`, `dotnet nuget verify`).
 

@@ -11,13 +11,26 @@ using System.Windows.Media.Animation;
 namespace Pulso.Widget;
 
 /// <summary>A newer release; <see cref="Signed"/> once the maintainer has signed it (Pulso-win-x64.zip.sig), the only
-/// kind the agent installs.</summary>
-public sealed record Release(string Tag, DateTime? Published, bool Signed);
+/// kind the agent installs; <see cref="Notes"/>, what it brings (the release's bullet points, as plain text).</summary>
+public sealed record Release(string Tag, DateTime? Published, bool Signed, IReadOnlyList<string> Notes);
 
-/// <summary>What the agent says while it updates Pulso (GET/POST /api/update, Updater.cs).</summary>
-public sealed record AgentUpdate(string Phase, string? Tag, int? Percent, string? Error, string? Unavailable)
+/// <summary>What the agent says while it updates Pulso (GET/POST /api/update, Updater.cs), and how the last update ended.</summary>
+public sealed record AgentUpdate(string Phase, string? Tag, int? Percent, string? Error, string? Unavailable, LastUpdate? Last = null)
 {
     public bool Busy => Phase is "checking" or "downloading" or "verifying" or "installing";
+}
+
+/// <summary>The last update (install.ps1's resultado.txt): ok, rolledback (the new version did not start and the one
+/// before is back) or failed (nothing changed).</summary>
+public sealed record LastUpdate(string Version, string? From, DateTime? When, string Result, string? Text)
+{
+    /// <summary>In a sentence: «De la v1.2.0 a la v1.2.1, ayer: instalada.»</summary>
+    public string Words => Result switch
+    {
+        "ok" => $"{(From is null ? $"A la {Version}" : $"De la {From} a la {Version}")}{(When is { } w ? $", {Updates.Ago(w)}" : "")}: instalada.",
+        "rolledback" => Text ?? $"La {Version} no arrancó en este PC y se ha vuelto a la anterior.",
+        _ => Text ?? $"No se pudo instalar la {Version}.",
+    };
 }
 
 /// <summary>
@@ -63,6 +76,9 @@ public static partial class Updates
         catch { /* no browser */ }
     }
 
+    /// <summary>When GitHub last answered which release is the latest (null: not yet in this run).</summary>
+    public static DateTime? LastChecked { get; private set; }
+
     /// <summary>A newer stable release than the installed one, or null (none, no network, or compiled from the source).</summary>
     public static async Task<Release?> Newer()
     {
@@ -75,14 +91,40 @@ public static partial class Updates
             using var doc = JsonDocument.Parse(await http.GetStringAsync(Latest));
             var tag = doc.RootElement.TryGetProperty("tag_name", out var t) ? t.GetString() ?? "" : "";
             if (Parse(tag) is not { } latest || !Stable().IsMatch(tag)) return null;
+            LastChecked = DateTime.Now;
             DateTime? published = doc.RootElement.TryGetProperty("published_at", out var p) && p.TryGetDateTime(out var d) ? d.ToLocalTime() : null;
             var signed = doc.RootElement.TryGetProperty("assets", out var assets) && assets.ValueKind == JsonValueKind.Array
                          && assets.EnumerateArray().Any(a => a.TryGetProperty("name", out var n) && n.GetString() == "Pulso-win-x64.zip.sig");
             // A newer number, or the final of the pre-release installed (v1.1.0 over v1.1.0-beta).
             var cmp = latest.Version.CompareTo(mine.Version);
-            return cmp > 0 || (cmp == 0 && mine.Pre) ? new Release(tag, published, signed) : null;
+            var body = doc.RootElement.TryGetProperty("body", out var b) && b.ValueKind == JsonValueKind.String ? b.GetString() : null;
+            return cmp > 0 || (cmp == 0 && mine.Pre) ? new Release(tag, published, signed, Notes(body)) : null;
         }
         catch { return null; } // offline, GitHub down, rate limited: try again later
+    }
+
+    [GeneratedRegex(@"\s+by @[\w-]+ in https://\S+$")] private static partial Regex ByWhom();
+    [GeneratedRegex(@"\[([^\]]*)\]\([^)]*\)")] private static partial Regex Link();
+
+    /// <summary>
+    /// What a release brings, from its notes on GitHub: the bullet points («* » or «- »), at most four, as plain text
+    /// (links keep their words, the «by @someone in https://…» GitHub adds goes, and so do bold and code marks). Shown
+    /// as text, never as a link or markup.
+    /// </summary>
+    public static List<string> Notes(string? body)
+    {
+        var list = new List<string>();
+        if (string.IsNullOrEmpty(body)) return list;
+        foreach (var raw in body.Split('\n'))
+        {
+            var line = raw.Trim();
+            if (!(line.StartsWith("* ") || line.StartsWith("- "))) continue;
+            line = ByWhom().Replace(Link().Replace(line[2..], "$1"), "").Replace("**", "").Replace("`", "").Trim();
+            if (line.Length == 0 || line.Contains("://")) continue;
+            list.Add(line.Length > 140 ? line[..139].TrimEnd() + "…" : line);
+            if (list.Count == 4) break;
+        }
+        return list;
     }
 
     private static readonly HttpClient Agent = new(AgentPipe.Handler, disposeHandler: false) { BaseAddress = AgentPipe.Base, Timeout = TimeSpan.FromSeconds(8) };
@@ -103,7 +145,14 @@ public static partial class Updates
             var r = doc.RootElement;
             string? S(string k) => r.TryGetProperty(k, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
             int? I(string k) => r.TryGetProperty(k, out var v) && v.ValueKind == JsonValueKind.Number ? v.GetInt32() : null;
-            return new AgentUpdate(S("phase") ?? "idle", S("tag"), I("percent"), S("error"), S("unavailable"));
+            LastUpdate? last = null;
+            if (r.TryGetProperty("last", out var l) && l.ValueKind == JsonValueKind.Object)
+            {
+                string? L(string k) => l.TryGetProperty(k, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
+                DateTime? when = l.TryGetProperty("when", out var w) && w.ValueKind == JsonValueKind.String && w.TryGetDateTimeOffset(out var d) ? d.LocalDateTime : null;
+                if (L("version") is { } v && L("result") is { } outcome) last = new LastUpdate(v, L("from"), when, outcome, L("text"));
+            }
+            return new AgentUpdate(S("phase") ?? "idle", S("tag"), I("percent"), S("error"), S("unavailable"), last);
         }
         catch { return null; }
     }
@@ -150,6 +199,7 @@ public sealed class UpdateCard : Border
     private readonly Spring _in;
     private string? _tag;
     private bool _canInstall, _failed;
+    private readonly StackPanel _news = new() { Margin = new Thickness(0, 8, 0, 0), Visibility = Visibility.Collapsed };
     private readonly TextBlock _note = new() { FontSize = 12.5, LineHeight = 18, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 6, 0, 0) };
     private readonly StackPanel _buttons = new() { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 14, 0, 0) };
     private readonly Btn _primary, _secondary;
@@ -205,6 +255,7 @@ public sealed class UpdateCard : Border
         title.Inlines.Add(new Run(" ya está aquí"));
         text.Children.Add(title);
         text.Children.Add(_sub);
+        text.Children.Add(_news);
         text.Children.Add(_note);
         _primary = new Btn("Actualizar", () =>
         {
@@ -260,9 +311,21 @@ public sealed class UpdateCard : Border
     /// <summary>Scales the card with the widget, like the messages at the top.</summary>
     public double Scale { set { _scale.ScaleX = _scale.ScaleY = Math.Clamp(value, 0.8, 1.4); Scrim.Height = 300 * _scale.ScaleY; } }
 
-    public void Show(string tag, DateTime? published, string installed, bool canInstall)
+    public void Show(string tag, DateTime? published, string installed, bool canInstall, IReadOnlyList<string>? notes = null)
     {
         _tag = tag;
+        // what it brings, one point per row, a long one wrapping under its own text (not under the dot)
+        _news.Children.Clear();
+        foreach (var n in notes ?? [])
+        {
+            var row = new DockPanel { Margin = new Thickness(0, _news.Children.Count > 0 ? 2 : 0, 0, 0) };
+            var dot = new TextBlock { Text = "•", Width = 14, FontSize = 12.5, LineHeight = 18, Foreground = Palette.Brush(Palette.Frames) };
+            DockPanel.SetDock(dot, Dock.Left);
+            row.Children.Add(dot);
+            row.Children.Add(new TextBlock { Text = n, FontSize = 12.5, LineHeight = 18, Foreground = Palette.Brush(Palette.Soft), TextWrapping = TextWrapping.Wrap });
+            _news.Children.Add(row);
+        }
+        _news.Visibility = _news.Children.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         _canInstall = canInstall;
         _version.Text = tag;
         _sub.Text = published is { } p ? $"Salió {Updates.Ago(p)}. Tienes la {installed}." : $"Tienes la {installed}.";

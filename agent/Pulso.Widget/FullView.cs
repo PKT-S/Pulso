@@ -531,7 +531,9 @@ public sealed class FullView : Grid
 
         // ---- gpu
         var gpu = r.O("gpu");
-        _gpu.Note = gpu.S("name")?.Replace("NVIDIA GeForce ", "") ?? "";
+        // the card and its driver: «RTX 4080 SUPER · driver 591.44»
+        var gpuName = gpu.S("name")?.Replace("NVIDIA GeForce ", "") ?? "";
+        _gpu.Note = gpu.S("driver") is { Length: > 0 } drv && gpuName != "" ? $"{gpuName} · driver {drv}" : gpuName;
         _gpuTemp.Set(gpu.N("temp")); _gpuLoad.Set(gpu.N("load"));
         var hot = gpu.N("hotspot");
         _gpuTemp.Marker = hot; _gpuTemp.Sub = hot is { } hv ? $"pico {Palette.Num(hv, 0)}" : null;

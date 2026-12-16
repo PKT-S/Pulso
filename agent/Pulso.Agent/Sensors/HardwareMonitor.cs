@@ -126,6 +126,7 @@ public sealed partial class HardwareMonitor : IDisposable
             if (cpu.Clock is { } ck) _cpuClockSeen = Math.Max(_cpuClockSeen, ck);
             cpu.ClockMax = BoostMhz(cpu.Name) ?? (_cpuClockSeen > 0 ? _cpuClockSeen : null);
             if (bestGpu?.HardwareType == HardwareType.GpuNvidia) _nvml.Fill(gpu);
+            else if (bestGpu is not null) gpu.Driver = GpuDriver.Current();
             return new HwReading(gpu, cpu, ram);
         }
     }

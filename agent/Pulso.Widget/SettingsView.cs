@@ -201,19 +201,37 @@ public sealed class SettingsView : Page
             var check = new Toggle(set.UpdateCheck);
             check.Changed += v => { set.UpdateCheck = v; host.SavePrefs(); };
             about.Children.Add(Row("Avisar de versiones nuevas",
-                $"Tienes la {Updates.Installed}. Dos veces al día pregunta a GitHub cuál es la última; GitHub solo ve tu IP. Solo instala cuando tú pulsas «Actualizar».", check));
+                "Dos veces al día pregunta a GitHub cuál es la última; GitHub solo ve tu IP. Solo instala cuando tú pulsas «Actualizar».", check));
+            var asked = Updates.LastChecked is { } c ? (c.Date == DateTime.Today ? $"hoy, {c:HH:mm}" : $"{Updates.Ago(c)}, {c:HH:mm}") : "aún no en esta sesión";
+            about.Children.Add(Row("Versión", $"La última vez que preguntó a GitHub: {asked}.", Key(Updates.Installed)));
             if (host.NewerVersion is { } n)
             {
+                var brings = n.Notes.Count > 0 ? $"Trae: {string.Join("; ", n.Notes)}. " : "";
                 if (host.CanInstallUpdate && n.Signed)
-                    about.Children.Add(Row($"Pulso {n.Tag} ya está aquí", "Se descarga, se comprueba su firma y se instala sola: Pulso se cierra unos segundos y vuelve. Tus sesiones y ajustes se quedan.",
+                    about.Children.Add(Row($"Pulso {n.Tag} ya está aquí", brings + "Se descarga, se comprueba su firma y se instala sola: Pulso se cierra unos segundos y vuelve. Tus sesiones y ajustes se quedan.",
                         new Btn("Actualizar", host.UpdateNow, primary: true)));
                 else
-                    about.Children.Add(Row($"Pulso {n.Tag} ya está aquí", "Descarga el ZIP y abre «Instalar Pulso.cmd». Tus sesiones y ajustes se quedan.",
+                    about.Children.Add(Row($"Pulso {n.Tag} ya está aquí", brings + "Descarga el ZIP y abre «Instalar Pulso.cmd». Tus sesiones y ajustes se quedan.",
                         new Btn("Descargar", () => Updates.Open(n.Tag), primary: true)));
             }
+            // how the last update ended, once the agent says (it keeps the installer's result)
+            var last = new StackPanel();
+            about.Children.Add(last);
+            _ = LastUpdate(last);
         }
         _about.Body.Children.Add(about);
         Arrange();
+    }
+
+    /// <summary>The last update, if there has been one: how it ended, in words.</summary>
+    private static async Task LastUpdate(StackPanel into)
+    {
+        if (await Updates.AgentState() is not { Last: { } l }) return;
+        var (word, tone) = l.Result switch { "ok" => ("Instalada", Palette.Soft), "rolledback" => ("Vuelta atrás", Palette.Warn), _ => ("Falló", Palette.Warn) };
+        var key = Key(word);
+        ((TextBlock)key.Child).Foreground = Palette.Brush(tone);
+        var note = l.Result == "ok" ? l.Words : l.Words + @" El detalle queda en %ProgramData%\Pulso\update\update.log (solo administradores).";
+        into.Children.Add(Row("Última actualización", note, key));
     }
 
     /// <summary>How much is saved: sessions, hours played and since when.</summary>
