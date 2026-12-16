@@ -40,8 +40,10 @@ origen.
 con cada descarga, pero en un PC con Smart App Control activado `Pulso.Agent.exe` puede bloquearse igual que uno
 compilado en casa (ver [*Smart App Control*](#requisitos) más abajo).
 
-**Actualizar**: cuando sale una versión nueva, el widget te avisa con un botón *Descargar*. Descarga el ZIP nuevo y
-vuelve a abrir `Instalar Pulso.cmd` (tus sesiones y ajustes se conservan). El aviso se puede quitar en *Ajustes*.
+**Actualizar**: cuando sale una versión nueva, el widget te avisa con un botón *Actualizar*. Un clic: Pulso la
+descarga, comprueba su firma, se cierra unos segundos y vuelve ya actualizado, sin pedir permiso (tus sesiones y
+ajustes se conservan). Si vienes de la v1.1.0 o anterior, esta vez el botón es *Descargar*: descarga el ZIP y vuelve a
+abrir `Instalar Pulso.cmd`, y desde ahí ya se actualiza solo. El aviso se puede quitar en *Ajustes*.
 **Desinstalar**: `scripts\uninstall.cmd`, dentro de la carpeta descomprimida.
 
 Cada versión la compila GitHub Actions a partir de una etiqueta (`.github/workflows/release.yml`): todo el mundo
@@ -204,14 +206,21 @@ El agente corre como administrador, así que no debe poder usarse como puerta de
   (`\\.\pipe\Pulso.Agent`) que solo admite a tu usuario y a los administradores, nunca desde la red ni desde apps
   aisladas (navegadores incluidos). Solo un administrador puede crear otra instancia de la tubería, y el widget
   comprueba que al otro lado está `Pulso.Agent.exe` de su propia carpeta antes de enviar nada. Máximo 8 conexiones
-  en vivo; ninguna función ejecuta comandos ni escribe archivos.
+  en vivo. La única función que descarga o ejecuta algo es *Actualizar* (abajo), y solo instala lo que lleva la firma
+  del mantenedor.
 - **El acceso del menú Inicio** está en la carpeta de todos los usuarios (solo administradores la cambian) y apunta a
   `conhost.exe` y `dotnet.exe` de las carpetas del sistema. El instalador comprueba que los dos tienen una firma válida
   de Microsoft antes de crearlo.
-- **Aviso de versiones nuevas**: en las versiones descargadas de Releases, el widget (nunca el agente) pregunta dos
-  veces al día a `api.github.com` cuál es la última. Solo lee el número de versión: no descarga ni instala nada, y
-  *Descargar* abre la página de la release en el navegador. GitHub ve tu IP, como al visitar la web; se apaga en
-  *Ajustes*. Lo compilado desde el código no pregunta nunca.
+- **Aviso de versiones nuevas**: en las versiones descargadas de Releases, el widget pregunta dos veces al día a
+  `api.github.com` cuál es la última. Solo lee el número de versión. GitHub ve tu IP, como al visitar la web; se apaga
+  en *Ajustes*. Lo compilado desde el código no pregunta nunca.
+- **Actualizar en un clic**: solo cuando pulsas *Actualizar*, el agente descarga de las Releases de este repositorio
+  el ZIP y su firma (`Pulso-win-x64.zip.sig`) a `%ProgramData%\Pulso\update` (solo administradores) y comprueba la
+  firma con la clave pública que lleva dentro (`agent/Pulso.Agent/Updates/ReleaseKey.cs`). La clave privada está solo
+  en el PC del mantenedor, cifrada con contraseña, así que ni con la cuenta de GitHub, ni con los servidores de
+  descarga ni con tu conexión se puede colar una actualización. Firma esa versión exacta: no acepta una versión
+  anterior ni una beta. Si encaja, ejecuta el `install.ps1` de esa versión, que guarda una copia de la instalada para
+  volver a ella si la copia falla y deja lo que pasó en `%ProgramData%\Pulso\update\update.log`.
 - **Dependencias**: versiones exactas con al menos 14 días, archivo de bloqueo, auditoría y firmas verificadas
   (`dotnet list package --vulnerable`, `dotnet nuget verify`).
 

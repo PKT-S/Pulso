@@ -103,7 +103,7 @@ public sealed class SessionRecorder(Db db, ILogger<SessionRecorder> log)
                 INSERT OR REPLACE INTO samples(session_id, t, fps, ft, low1, gpu_temp, cpu_temp, gpu_load, gpu_power, ping, game_ram, game_hf, ram_used,
                                                ccd0_load, ccd1_load, other_parked, game_ccd, cond, pc_lat, srv_ping, inet_ping, away,
                                                gpu_limit, bound, core_max, cpu_clock, gpu_clock, dpc_long,
-                                               mem_commit, mem_limit, hard_faults, pf_used, disk_busy, disk_lat, disk_queue, disk_temp, disk_read)
+                                               mem_commit, mem_limit, faults, pf_used, disk_busy, disk_lat, disk_queue, disk_temp, disk_read)
                 VALUES ($id, $t, $fps, $ft, $low, $gt, $ct, $gl, $gp, $ping, $gr, $hf, $ru, $c0, $c1, $op, $gc, $cond, $pcl, $sp, $ip, $away,
                         $glim, $bound, $cmax, $cclk, $gclk, $dpc, $cm, $cl, $hf2, $pf, $db, $dl, $dq, $dt, $dr)
                 """,
@@ -226,20 +226,20 @@ public sealed class SessionRecorder(Db db, ILogger<SessionRecorder> log)
 
         // memory and disk: how often each was at its limit, and the figures behind
         var mem = db.Query($"""
-            SELECT COUNT(x.mem_commit), SUM(x.ram_used >= $rt * 0.9), SUM(x.mem_commit >= x.mem_limit * 0.9), SUM(x.hard_faults >= 500), SUM(x.game_hf >= 50),
+            SELECT COUNT(x.mem_commit), SUM(x.ram_used >= $rt * 0.9), SUM(x.mem_commit >= x.mem_limit * 0.9), SUM(x.faults >= 300 AND {RamInfo.TightSql}), SUM(x.game_hf >= 50 AND {RamInfo.TightSql}),
                    COUNT(x.disk_busy), SUM(x.disk_busy >= 90), SUM(x.disk_lat >= 20), SUM(x.disk_queue >= 4), SUM(x.disk_temp >= 70),
-                   AVG(x.ram_used), MAX(x.ram_used), MAX(x.mem_commit), MAX(x.mem_limit), MAX(x.pf_used), MAX(x.game_ram), AVG(x.hard_faults), MAX(x.hard_faults),
-                   AVG(x.disk_lat), MAX(x.disk_lat), AVG(x.disk_busy), MAX(x.disk_read), MAX(x.disk_temp), MIN(CASE WHEN x.mem_commit IS NOT NULL THEN s.start_ms + x.t * 1000 END)
+                   AVG(x.ram_used), MAX(x.ram_used), MAX(x.mem_commit), MAX(x.mem_limit), MAX(x.pf_used), MAX(x.game_ram), AVG(x.faults), MAX(x.faults),
+                   AVG(x.disk_lat), MAX(x.disk_lat), AVG(x.disk_busy), MAX(x.disk_read), MAX(x.disk_temp), MIN(CASE WHEN x.mem_commit IS NOT NULL THEN s.start_ms + x.t * 1000 END), COUNT(x.faults)
             {where}
             """, r =>
         {
             int I(int i) => r.IsDBNull(i) ? 0 : r.GetInt32(i);
             double? D(int i) => r.IsDBNull(i) ? null : Math.Round(r.GetDouble(i), 2);
-            dto.MemSeconds = I(0); dto.DiskSeconds = I(5);
+            dto.MemSeconds = I(0); dto.DiskSeconds = I(5); dto.FaultSeconds = I(24);
             dto.Mem["ram_full"] = ramTotal > 0 ? I(1) : 0; dto.Mem["commit_full"] = I(2); dto.Mem["hard_faults"] = I(3); dto.Mem["game_paging"] = I(4);
             dto.Disk["busy"] = I(6); dto.Disk["slow"] = I(7); dto.Disk["queue"] = I(8); dto.Disk["hot"] = I(9);
             void G(string k, int i) { if (D(i) is { } x) dto.Figures[k] = x; }
-            G("ram_used", 10); G("ram_used_max", 11); G("commit_max", 12); G("commit_limit", 13); G("pf_used_max", 14); G("game_ram_max", 15); G("hard_faults", 16); G("hard_faults_max", 17);
+            G("ram_used", 10); G("ram_used_max", 11); G("commit_max", 12); G("commit_limit", 13); G("pf_used_max", 14); G("game_ram_max", 15); G("faults", 16); G("faults_max", 17);
             G("disk_lat", 18); G("disk_lat_max", 19); G("disk_busy", 20); G("disk_read_max", 21); G("disk_temp_max", 22);
             return r.IsDBNull(23) ? (long?)null : r.GetInt64(23);
         }, [.. p, ("$rt", ramTotal ?? 0)]).FirstOrDefault();

@@ -52,7 +52,7 @@ public sealed class DetailView : Page
             Area.Net => ("Red", "Ping a tu router, a internet (1.1.1.1) y al servidor del juego; pérdida y tráfico.", Palette.Net),
             Area.Gpu => ("GPU", "Temperatura, carga, consumo, reloj, VRAM y qué la frena.", Palette.Gpu),
             Area.Cpu => ("CPU", "Temperatura, carga (por CCD y el núcleo más cargado), reloj, consumo, drivers y quién la usa.", Palette.Cpu),
-            Area.Ram => ("Memoria", "En uso, comprometida y su límite, archivo de paginación, comprimida, lecturas del disco por falta de RAM y quién la usa.", Palette.Ram),
+            Area.Ram => ("Memoria", "En uso, comprometida y su límite, archivo de paginación, comprimida, fallos duros (esperas al disco) y quién la usa.", Palette.Ram),
             _ => ("Disco", "Lectura y escritura, actividad, latencia (y de lectura y escritura), cola, temperatura y quién lo usa.", Palette.Disk),
         };
         H1.Text = title;
@@ -185,7 +185,7 @@ public sealed class DetailView : Page
                 return (
                 [
                     new("Memoria", "GB", [new("ram_used", "En uso", Palette.Ram), new("commit", "Comprometida", Palette.Soft, Dashed: true), new("commit_limit", "Límite", Palette.Muted, Dashed: true)], Decimals: 1),
-                    new("Fallos duros", "/s", [new("hard_faults", "Peor tramo", Palette.Warn, Peak: true)]),
+                    new("Fallos duros", "/s", [new("faults", "Peor tramo", Palette.Ram, Peak: true), new("paging", "Con poca RAM", Palette.Warn, Peak: true)]),
                     new("Reparto", "GB", [new("standby", "En caché", Palette.Ram), new("modified", "Modificada", Palette.Soft, Dashed: true), new("free", "Libre", Palette.Muted)], Decimals: 1),
                     new("RAM del juego", "GB", [new("game_ram", "Juego", Palette.Ram)], Decimals: 1, Empty: "Sin juego en este periodo."),
                     new("Archivo de paginación", "GB", [new("pf_used", "En uso", Palette.Ram), new("pf_size", "Tamaño", Palette.Muted, Dashed: true)], Decimals: 1),
@@ -197,7 +197,7 @@ public sealed class DetailView : Page
                     new("Comprometida máx.", "commit", s => s.Max, v => $"{N1(v)} GB", Palette.Ram, "RAM + paginación pedida"),
                     new("Límite", "commit_limit", s => s.Max, v => $"{N1(v)} GB", Palette.Ram, "RAM + archivo de paginación"),
                     new("Paginación máx.", "pf_used", s => s.Max, v => $"{N1(v)} GB", Palette.Ram, "del archivo, en uso"),
-                    new("Fallos duros máx.", "hard_faults", s => s.Max, v => $"{N0(v)}/s", Palette.Neg, "lecturas del disco por falta de RAM"),
+                    new("Fallos duros máx.", "faults", s => s.Max, v => $"{N0(v)}/s", Palette.Ram, "leer archivos también cuenta"),
                     new("En caché mín.", "standby", s => s.Min, v => $"{N1(v)} GB", Palette.Ram, "si baja mucho, falta RAM"),
                     new("RAM del juego máx.", "game_ram", s => s.Max, v => $"{N1(v)} GB", Palette.Ram),
                 ]);
@@ -371,9 +371,10 @@ public sealed class DetailView : Page
         if (d.Stats.GetValueOrDefault("pf_size") is { } ps && files.Count > 0) files = [new PageFile(string.Join(", ", files.Select(f => f.Path)), ps.Max, 0, 0)];
         var pf = HwParts.PageFileText(d.Notes.GetValueOrDefault("pf_mode"), files, commit?.Max, limit?.Max);
         if (pf != "") lines.Add(pf + (d.Stats.GetValueOrDefault("pf_used") is { } pu ? $" En uso, hasta {Palette.Num(pu.Max, 1)} GB." : ""));
-        if (d.Stats.GetValueOrDefault("hard_faults") is { } hf)
-            lines.Add(hf.P95 >= 500 ? $"Hubo ratos leyendo memoria del disco (fallos duros): el 5 % peor, {Palette.Num(hf.P95, 0)}/s o más. Puede dar tirones."
-                : $"Apenas leyó memoria del disco: {Palette.Num(hf.Avg, 0)} fallos duros por segundo de media.");
+        if (d.Stats.GetValueOrDefault("faults") is { } hf && d.Stats.GetValueOrDefault("paging") is { } pg)
+            lines.Add(pg.Max >= 300 ? $"Con poca RAM hubo que leer memoria del disco: hasta {Palette.Num(pg.Max, 0)} fallos duros por segundo. Puede dar tirones."
+                : hf.Max >= 300 ? $"Hasta {Palette.Num(hf.Max, 0)} fallos duros por segundo, pero con RAM de sobra: eran programas leyendo archivos."
+                : $"Apenas hubo que esperar al disco: {Palette.Num(hf.Avg, 0)} fallos duros por segundo de media.");
         if (d.Stats.GetValueOrDefault("compressed") is { Max: > 0.05 } cp)
             lines.Add($"Windows comprimía hasta {Palette.Num(cp.Max, 2)} GB para que cupiera más en la RAM.");
         return lines.Count == 0 ? "Sin datos de la memoria en este periodo." : string.Join("\n", lines);

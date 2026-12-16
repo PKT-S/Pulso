@@ -343,6 +343,150 @@ Test("Archivo de paginación en palabras", () =>
     True(fixedSize.Contains("4096 a 8192 MB") && fixedSize.Contains("agranda"), $"fijo y al límite: {fixedSize}");
 });
 
+Test("Fallos duros por segundo: suma, juego, el que más, PID reutilizado y contador que da la vuelta", () =>
+{
+    var r = new HardFaultRates();
+    var first = r.Next([new(10, 1, "juego.exe", 100), new(20, 1, "QuickSFV.EXE", 5000), new(30, 1, "otro.exe", 900), new(40, 1, "vuelta.exe", uint.MaxValue - 4)], 5, 10);
+    Eq((null, null, null), first, "la primera vez no hay con qué comparar");
+    // the game +50, QuickSFV +20000, PID 30 is now another program with 10, the last one wrapped (+10), in 5 s
+    var (total, game, top) = r.Next([new(10, 1, "juego.exe", 150), new(20, 1, "QuickSFV.EXE", 25000), new(30, 2, "nuevo.exe", 10), new(40, 1, "vuelta.exe", 5)], 5, 10);
+    Near(4014, total, 0.01, "todo el PC"); Near(10, game, 0.01, "el juego");
+    Eq("QuickSFV.EXE", top?.Name, "quién"); Near(4000, top?.PerSecond, 0.01, "cuánto");
+    var quiet = r.Next([new(20, 1, "QuickSFV.EXE", 25000)], 1, 0);
+    Near(0, quiet.Total, 0, "en reposo"); Eq(null, quiet.Top, "nadie"); Eq(null, quiet.Game, "sin juego");
+});
+
+Test("Fallos duros leídos de Windows de verdad", () =>
+{
+    using var mem = new MemoryMonitor(Microsoft.Extensions.Logging.Abstractions.NullLogger<MemoryMonitor>.Instance);
+    mem.Sample(Environment.ProcessId, null);
+    Eq(null, mem.Current.HardFaults, "primera lectura");
+    Thread.Sleep(1100);
+    mem.Sample(Environment.ProcessId, null);
+    var i = mem.Current;
+    True(i.HardFaults is >= 0 and < 1e6, $"todo el PC: {i.HardFaults}");
+    True(i.Game?.HardFaults is >= 0 && i.Game.HardFaults <= i.HardFaults + 1, $"este proceso: {i.Game?.HardFaults}");
+});
+
+Test("Bajada y subida: cada interfaz consigo misma, y una nueva no suma todo lo que llevaba", () =>
+{
+    var r = new Pulso.Agent.Net.LineRates();
+    Eq((null, null), r.Next([new(1, "Ethernet", 1_000_000_000, 50_000_000)], 1), "la primera vez");
+    // Ethernet +87.5 MB down and +2.5 MB up in 1 s; Wi-Fi appears with 30 GB already counted
+    var (down, up) = r.Next([new(1, "Ethernet", 1_087_500_000, 52_500_000), new(2, "Wi-Fi", 30_000_000_000, 1_000_000_000)], 1);
+    Near(700, down, 0.01, "bajada"); Near(20, up, 0.01, "subida");
+    // a counter that goes back (the card was reset) is not a negative rate
+    Eq((0.0, 0.0), r.Next([new(1, "Ethernet", 5, 5), new(2, "Wi-Fi", 30_000_000_000, 1_000_000_000)], 1), "reinicio");
+});
+
+Test("Bajada leída de Windows: solo las tarjetas, sin los filtros de cada una", () =>
+{
+    var cards = Pulso.Agent.Net.LineCounters.Read();
+    True(cards.Count > 0, "ninguna interfaz");
+    True(cards.All(c => !c.Name.Contains("Filter") && !c.Name.Contains("Packet Scheduler")), $"filtros: {string.Join(", ", cards.Select(c => c.Name))}");
+    Eq(cards.Count, cards.Select(c => c.Luid).Distinct().Count(), "repetidas");
+});
+
+Test("Actualizar: solo una release firmada con la clave, para esa versión y ese ZIP", () =>
+{
+    using var key = System.Security.Cryptography.ECDsa.Create(System.Security.Cryptography.ECCurve.NamedCurves.nistP256);
+    using var other = System.Security.Cryptography.ECDsa.Create(System.Security.Cryptography.ECCurve.NamedCurves.nistP256);
+    var pub = Convert.ToBase64String(key.ExportSubjectPublicKeyInfo());
+    var zip = System.Security.Cryptography.SHA256.HashData("el zip"u8);
+    string Sign(System.Security.Cryptography.ECDsa k, string tag, byte[] hash)
+    {
+        var hex = Convert.ToHexStringLower(hash);
+        var s = k.SignData(Pulso.Agent.Updates.UpdateSignature.Message(tag, hex), System.Security.Cryptography.HashAlgorithmName.SHA256,
+                           System.Security.Cryptography.DSASignatureFormat.IeeeP1363FixedFieldConcatenation);
+        return $"{Pulso.Agent.Updates.UpdateSignature.Header}\ntag={tag}\nsha256={hex}\nsignature={Convert.ToBase64String(s)}\n";
+    }
+    bool V(string tag, byte[] hash, string sig, string key2) => Pulso.Agent.Updates.UpdateSignature.Verify(tag, hash, sig, key2);
+    var good = Sign(key, "v1.2.0", zip);
+    True(V("v1.2.0", zip, good, pub), "la buena");
+    True(V("v1.2.0", zip, good.Replace("\n", "\r\n"), pub), "con CRLF");
+    True(!V("v1.2.0", System.Security.Cryptography.SHA256.HashData("otro zip"u8), good, pub), "otro ZIP");
+    True(!V("v1.3.0", zip, good, pub), "la firma de la v1.2.0 presentada como v1.3.0");
+    True(!V("v1.3.0", zip, good.Replace("tag=v1.2.0", "tag=v1.3.0"), pub), "cambiando la versión del archivo");
+    True(!V("v1.2.0", zip, Sign(other, "v1.2.0", zip), pub), "firmada con otra clave");
+    True(!V("v1.2.0", zip, good, ""), "sin clave en el agente");
+    True(!V("v1.2.0", zip, "basura", pub), "basura");
+    True(!V("v1.2.0", zip, good + "extra=1\n", pub), "líneas de más");
+    True(!V("v1.2.0", zip, good.Replace("signature=", "signature=AAAA"), pub), "firma rota");
+    // versions: only stable ones, only forward
+    True(Pulso.Agent.Updates.UpdateSignature.IsNewer("v1.2.0", "v1.1.9"), "más nueva");
+    True(Pulso.Agent.Updates.UpdateSignature.IsNewer("v1.2.0", "v1.2.0-beta"), "la final de la beta instalada");
+    True(!Pulso.Agent.Updates.UpdateSignature.IsNewer("v1.2.0", "v1.2.0"), "la misma");
+    True(!Pulso.Agent.Updates.UpdateSignature.IsNewer("v1.1.0", "v1.2.0"), "nunca hacia atrás");
+    True(!Pulso.Agent.Updates.UpdateSignature.IsNewer("v1.3.0-beta", "v1.2.0"), "nunca una beta");
+});
+
+Test("Actualizar: el ZIP solo se desempaqueta dentro de su carpeta", () =>
+{
+    var dir = Path.Combine(Path.GetTempPath(), "pulso-test-unpack-" + Guid.NewGuid().ToString("N"));
+    Directory.CreateDirectory(dir);
+    try
+    {
+        var ok = Path.Combine(dir, "ok.zip");
+        using (var a = System.IO.Compression.ZipFile.Open(ok, System.IO.Compression.ZipArchiveMode.Create))
+            using (var w = new StreamWriter(a.CreateEntry("Pulso/dist/release.txt").Open())) w.Write("version=v1.2.0\n");
+        Pulso.Agent.Updates.Updater.Unpack(ok, Path.Combine(dir, "out"));
+        Eq("v1.2.0", Pulso.Agent.Updates.Updater.ReadInstalled(Path.Combine(dir, "out", "Pulso", "dist", "release.txt")), "release.txt");
+        var evil = Path.Combine(dir, "evil.zip");
+        using (var a = System.IO.Compression.ZipFile.Open(evil, System.IO.Compression.ZipArchiveMode.Create))
+            using (var w = new StreamWriter(a.CreateEntry("../fuera.txt").Open())) w.Write("x");
+        var refused = false;
+        try { Pulso.Agent.Updates.Updater.Unpack(evil, Path.Combine(dir, "out2")); } catch (Pulso.Agent.Updates.UpdateException) { refused = true; }
+        True(refused && !File.Exists(Path.Combine(dir, "fuera.txt")), "una entrada que sale de la carpeta");
+    }
+    finally { Directory.Delete(dir, recursive: true); }
+});
+
+Test("Fallos duros: solo son falta de RAM con la RAM justa", () =>
+{
+    True(!new Pulso.Agent.RamInfo { Used = 15.5, Total = 32, Commit = 22, CommitLimit = 41 }.Tight, "16 GB libres");
+    True(new Pulso.Agent.RamInfo { Used = 27.2, Total = 32 }.Tight, "RAM al 85 %");
+    True(!new Pulso.Agent.RamInfo { Used = 24.5, Total = 32, Commit = 40.4, CommitLimit = 41.9 }.Tight, "comprometida al límite con RAM libre");
+    True(!new Pulso.Agent.RamInfo().Tight, "sin datos");
+    Eq("lee del disco", HwParts.FaultSub(5170, false, false), "un programa leyendo archivos");
+    Eq("lee del disco", HwParts.FaultSub(900, false, true), "el juego cargando");
+    Eq("paginando", HwParts.FaultSub(900, true, true), "el juego sin RAM");
+    Eq("sin paginar", HwParts.FaultSub(3, false, true)); Eq(null, HwParts.FaultSub(3, false, false)); Eq(null, HwParts.FaultSub(null, true, true));
+    Eq("QuickSFV lee archivos del disco: no es falta de RAM", HwParts.FaultText(5170, false, "QuickSFV.EXE"));
+    Eq("Falta RAM: QuickSFV espera al disco", HwParts.FaultText(5170, true, "QuickSFV.EXE"));
+    Eq(null, HwParts.FaultText(20, false, "QuickSFV.EXE"), "pocos");
+});
+
+Test("Análisis de memoria: los fallos solo cuentan con poca RAM, y las páginas antiguas no se mezclan", () =>
+{
+    var file = Path.Combine(Path.GetTempPath(), $"pulso-test-{Guid.NewGuid():N}.db");
+    try
+    {
+        using (var db = new Db(file))
+        {
+            var rec = new SessionRecorder(db, Microsoft.Extensions.Logging.Abstractions.NullLogger<SessionRecorder>.Instance);
+            db.Exec("INSERT INTO sessions(id, exe, game, start_ms) VALUES (1, 'g.exe', 'G', 1000)");
+            void Row(int t, double used, double? faults, double? pages, double hf, double commit = 20) => db.Exec(
+                "INSERT INTO samples(session_id, t, ram_used, mem_commit, mem_limit, faults, hard_faults, game_hf) VALUES (1, $t, $u, $c, 41, $f, $p, $h)",
+                ("$t", t), ("$u", used), ("$c", commit), ("$f", faults), ("$p", pages), ("$h", hf));
+            Row(0, 16, 5000, null, 400);       // plenty of RAM: files being read
+            Row(1, 28, 5000, null, 400);       // RAM short
+            Row(2, 16, 5000, null, 400, 38);   // commit at its limit, RAM free
+            Row(3, 28, 10, null, 2);           // RAM short, nothing read
+            Row(4, 28, null, 82763, 0);        // recorded before: pages
+            var d = rec.HwLimits(0, null, null, 32);
+            Eq(5, d.MemSeconds, "segundos con memoria"); Eq(4, d.FaultSeconds, "segundos con fallos");
+            Eq(1, d.Mem["hard_faults"], "falta de RAM"); Eq(1, d.Mem["game_paging"], "el juego paginando");
+            Near(5000, d.Figures["faults_max"], 0.01, "el máximo no es el de las páginas");
+            Eq(0, rec.HwLimits(0, null, null).Mem["hard_faults"], "RAM instalada desconocida");
+        }
+    }
+    finally
+    {
+        Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+        foreach (var f in new[] { file, file + "-wal", file + "-shm" }) try { File.Delete(f); } catch { /* still open */ }
+    }
+});
+
 Test("Solo los errores de medir, colocar o dibujar dejan el widget abierto", () =>
 {
     static Exception Thrown(Func<Exception> make) { try { throw make(); } catch (Exception e) { return e; } }

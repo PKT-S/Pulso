@@ -10,10 +10,21 @@ using System.Windows.Media.Animation;
 
 namespace Pulso.Widget;
 
+/// <summary>A newer release; <see cref="Signed"/> once the maintainer has signed it (Pulso-win-x64.zip.sig), the only
+/// kind the agent installs.</summary>
+public sealed record Release(string Tag, DateTime? Published, bool Signed);
+
+/// <summary>What the agent says while it updates Pulso (GET/POST /api/update, Updater.cs).</summary>
+public sealed record AgentUpdate(string Phase, string? Tag, int? Percent, string? Error, string? Unavailable)
+{
+    public bool Busy => Phase is "checking" or "downloading" or "verifying" or "installing";
+}
+
 /// <summary>
-/// «Hay una versión nueva»: twice a day the widget (never the agent, which runs as administrator) asks GitHub for the
-/// latest release of Pulso and, if it is newer than the one installed, says so. It only reads the version number: it
-/// downloads nothing and runs nothing. Installing stays the user's double click on «Instalar Pulso.cmd».
+/// «Hay una versión nueva»: twice a day the widget asks GitHub for the latest release of Pulso and, if it is newer than
+/// the one installed, says so. «Actualizar» asks the agent to install it (Updater.cs): the agent downloads it, checks
+/// the maintainer's signature and installs it with no permission prompt, and Pulso opens again. A copy that cannot do
+/// that (compiled from the source, or a version from before the signatures) offers the release page instead.
 /// The installed version is the release.txt that install.ps1 copies into Program Files with a prebuilt release; a copy
 /// compiled from the source has none, and is never told to update.
 /// </summary>
@@ -53,7 +64,7 @@ public static partial class Updates
     }
 
     /// <summary>A newer stable release than the installed one, or null (none, no network, or compiled from the source).</summary>
-    public static async Task<(string Tag, DateTime? Published)?> Newer()
+    public static async Task<Release?> Newer()
     {
         if (Installed is null || Parse(Installed) is not { } mine) return null;
         try
@@ -65,12 +76,48 @@ public static partial class Updates
             var tag = doc.RootElement.TryGetProperty("tag_name", out var t) ? t.GetString() ?? "" : "";
             if (Parse(tag) is not { } latest || !Stable().IsMatch(tag)) return null;
             DateTime? published = doc.RootElement.TryGetProperty("published_at", out var p) && p.TryGetDateTime(out var d) ? d.ToLocalTime() : null;
+            var signed = doc.RootElement.TryGetProperty("assets", out var assets) && assets.ValueKind == JsonValueKind.Array
+                         && assets.EnumerateArray().Any(a => a.TryGetProperty("name", out var n) && n.GetString() == "Pulso-win-x64.zip.sig");
             // A newer number, or the final of the pre-release installed (v1.1.0 over v1.1.0-beta).
             var cmp = latest.Version.CompareTo(mine.Version);
-            return cmp > 0 || (cmp == 0 && mine.Pre) ? (tag, published) : null;
+            return cmp > 0 || (cmp == 0 && mine.Pre) ? new Release(tag, published, signed) : null;
         }
         catch { return null; } // offline, GitHub down, rate limited: try again later
     }
+
+    private static readonly HttpClient Agent = new(AgentPipe.Handler, disposeHandler: false) { BaseAddress = AgentPipe.Base, Timeout = TimeSpan.FromSeconds(8) };
+
+    /// <summary>How the agent's update is going, or null if the agent does not answer (or is older than the updates).</summary>
+    public static Task<AgentUpdate?> AgentState() => Ask(HttpMethod.Get);
+
+    /// <summary>Asks the agent to install the newest signed release.</summary>
+    public static Task<AgentUpdate?> Install() => Ask(HttpMethod.Post);
+
+    private static async Task<AgentUpdate?> Ask(HttpMethod method)
+    {
+        try
+        {
+            using var res = await Agent.SendAsync(new HttpRequestMessage(method, "api/update"));
+            if (!res.IsSuccessStatusCode) return null;
+            using var doc = JsonDocument.Parse(await res.Content.ReadAsStringAsync());
+            var r = doc.RootElement;
+            string? S(string k) => r.TryGetProperty(k, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
+            int? I(string k) => r.TryGetProperty(k, out var v) && v.ValueKind == JsonValueKind.Number ? v.GetInt32() : null;
+            return new AgentUpdate(S("phase") ?? "idle", S("tag"), I("percent"), S("error"), S("unavailable"));
+        }
+        catch { return null; }
+    }
+
+    /// <summary>The line the card and the messages show while it updates.</summary>
+    public static string Words(AgentUpdate u) => u.Phase switch
+    {
+        "checking" => "Buscando la versión nueva…",
+        "downloading" => u.Percent is { } p ? $"Descargando… {p} %" : "Descargando…",
+        "verifying" => "Comprobando la firma…",
+        "installing" => "Instalando: Pulso se cierra y vuelve a abrirse en unos segundos…",
+        "failed" => u.Error ?? "No se ha podido actualizar.",
+        _ => "",
+    };
 
     private static (Version Version, bool Pre)? Parse(string tag)
     {
@@ -89,8 +136,9 @@ public static partial class Updates
 
 /// <summary>
 /// The new-version card: rises from the bottom of the widget with the brand mark drawing its trace, the version in the
-/// brand gradient and a light that runs once along its edge. «Descargar» opens the release page; «Ahora no» stops
-/// asking about that version (Ajustes keeps the link).
+/// brand gradient and a light that runs once along its edge. «Actualizar» has the agent install it, and the card follows
+/// it (download, signature, install) where the buttons were; «Descargar» opens the release page when this copy cannot
+/// update itself; «Ahora no» stops asking about that version (Ajustes keeps the button).
 /// </summary>
 public sealed class UpdateCard : Border
 {
@@ -101,8 +149,17 @@ public sealed class UpdateCard : Border
     private readonly TranslateTransform _glint = new(-1, 0);
     private readonly Spring _in;
     private string? _tag;
+    private bool _canInstall, _failed;
+    private readonly TextBlock _note = new() { FontSize = 12.5, LineHeight = 18, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 6, 0, 0) };
+    private readonly StackPanel _buttons = new() { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 14, 0, 0) };
+    private readonly Btn _primary, _secondary;
+    private readonly StackPanel _progress = new() { Margin = new Thickness(0, 14, 0, 0), Visibility = Visibility.Collapsed };
+    private readonly TextBlock _status = new() { FontSize = 12.5, Foreground = Palette.Brush(Palette.Text), TextWrapping = TextWrapping.Wrap };
+    private readonly ScaleTransform _bar = new(0, 1);
+    private readonly Border _track;
 
-    public event Action<string>? Download, Later;
+    /// <summary>«Actualizar» (and «Reintentar»): the agent installs it. «Descargar»: the release page.</summary>
+    public event Action<string>? Install, Download, Later;
 
     /// <summary>The veil that goes under the card, across the whole widget (added to the window just before the card).</summary>
     public readonly Border Scrim = new() { VerticalAlignment = VerticalAlignment.Bottom, IsHitTestVisible = false, Opacity = 0, Visibility = Visibility.Collapsed };
@@ -148,16 +205,29 @@ public sealed class UpdateCard : Border
         title.Inlines.Add(new Run(" ya está aquí"));
         text.Children.Add(title);
         text.Children.Add(_sub);
-        text.Children.Add(new TextBlock
+        text.Children.Add(_note);
+        _primary = new Btn("Actualizar", () =>
         {
-            Text = "Descarga el ZIP y abre «Instalar Pulso.cmd». Tus sesiones y ajustes se quedan.",
-            FontSize = 12.5, LineHeight = 18, Foreground = Palette.Brush(Palette.Muted), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 6, 0, 0),
-        });
-        var buttons = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 14, 0, 0) };
-        buttons.Children.Add(new Btn("Descargar", () => { if (_tag is { } t) { Hide(); Download?.Invoke(t); } }, primary: true, height: 32));
-        var later = new Btn("Ahora no", () => { if (_tag is { } t) { Hide(); Later?.Invoke(t); } }, height: 32) { Margin = new Thickness(8, 0, 0, 0) };
-        buttons.Children.Add(later);
-        text.Children.Add(buttons);
+            if (_tag is not { } t) return;
+            if (_canInstall) Install?.Invoke(t);
+            else { Hide(); Download?.Invoke(t); }
+        }, primary: true, height: 32);
+        // «Ahora no»; after a failure, «Descargar a mano»
+        _secondary = new Btn("Ahora no", () =>
+        {
+            if (_tag is not { } t) return;
+            Hide();
+            if (_failed) Download?.Invoke(t); else Later?.Invoke(t);
+        }, height: 32) { Margin = new Thickness(8, 0, 0, 0) };
+        _buttons.Children.Add(_primary);
+        _buttons.Children.Add(_secondary);
+        text.Children.Add(_buttons);
+        // While it installs: what it is doing, and a thin bar in the brand gradient for the download.
+        _progress.Children.Add(_status);
+        var fill = new Border { CornerRadius = new CornerRadius(2), Background = Palette.Frozen(new LinearGradientBrush(Palette.Hex("#7fb2ff"), Palette.Hex("#b9a6ff"), 0)), RenderTransform = _bar };
+        _track = new Border { Height = 4, CornerRadius = new CornerRadius(2), Margin = new Thickness(0, 9, 0, 0), Background = Palette.Brush(Palette.A(Palette.Text, 0.08)), Child = fill, ClipToBounds = true };
+        _progress.Children.Add(_track);
+        text.Children.Add(_progress);
         grid.Children.Add(text);
         lit.Child = grid;
         // ...and a glint that runs along it once when the card arrives: a narrow band of light slid across the edge.
@@ -184,14 +254,20 @@ public sealed class UpdateCard : Border
 
     public bool Showing => Visibility == Visibility.Visible;
 
+    /// <summary>The agent is installing it: the card stays, whatever else happens.</summary>
+    public bool Busy { get; private set; }
+
     /// <summary>Scales the card with the widget, like the messages at the top.</summary>
     public double Scale { set { _scale.ScaleX = _scale.ScaleY = Math.Clamp(value, 0.8, 1.4); Scrim.Height = 300 * _scale.ScaleY; } }
 
-    public void Show(string tag, DateTime? published, string installed)
+    public void Show(string tag, DateTime? published, string installed, bool canInstall)
     {
         _tag = tag;
+        _canInstall = canInstall;
         _version.Text = tag;
         _sub.Text = published is { } p ? $"Salió {Updates.Ago(p)}. Tienes la {installed}." : $"Tienes la {installed}.";
+        Buttons(canInstall ? "Se descarga, se comprueba su firma y se instala sola: Pulso se cierra unos segundos y vuelve. Tus sesiones y ajustes se quedan."
+                           : "Descarga el ZIP y abre «Instalar Pulso.cmd». Tus sesiones y ajustes se quedan.", failed: false);
         Visibility = Scrim.Visibility = Visibility.Visible;
         _in.To(1);
         // the glint crosses the edge once, after the card has settled
@@ -199,5 +275,32 @@ public sealed class UpdateCard : Border
         _glint.BeginAnimation(TranslateTransform.XProperty, run);
     }
 
-    public void Hide() => _in.To(0);
+    public void Hide() { Busy = false; _in.To(0); }
+
+    /// <summary>What the agent is doing; <paramref name="fraction"/> fills the bar (null: hidden).</summary>
+    public void Progress(string text, double? fraction)
+    {
+        Busy = true;
+        _buttons.Visibility = Visibility.Collapsed;
+        _note.Visibility = Visibility.Collapsed;
+        _progress.Visibility = Visibility.Visible;
+        _status.Text = text;
+        _track.Visibility = fraction is null ? Visibility.Collapsed : Visibility.Visible;
+        _bar.ScaleX = Math.Clamp(fraction ?? 0, 0, 1);
+    }
+
+    /// <summary>It did not install: why, and «Reintentar» / «Descargar a mano».</summary>
+    public void Failed(string why) => Buttons(why, failed: true);
+
+    private void Buttons(string note, bool failed)
+    {
+        Busy = false;
+        _failed = failed;
+        _note.Text = note;
+        _note.Foreground = Palette.Brush(failed ? Palette.Warn : Palette.Muted);
+        _note.Visibility = _buttons.Visibility = Visibility.Visible;
+        _progress.Visibility = Visibility.Collapsed;
+        _primary.Text.Text = failed ? "Reintentar" : _canInstall ? "Actualizar" : "Descargar";
+        _secondary.Text.Text = failed ? "Descargar a mano" : "Ahora no";
+    }
 }

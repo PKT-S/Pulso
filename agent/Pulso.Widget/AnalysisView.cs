@@ -458,8 +458,8 @@ public sealed class AnalysisView : Page
         _memLimCard.Meta = h is { MemSeconds: > 0 } ? $"{Ui.Duration(h.MemSeconds / 60.0)} de juego" : "";
         var memFoot = new List<string>();
         if (F("ram_used") is { } ru) memFoot.Add($"RAM en uso, {Gb(ru)} de media y {Gb(F("ram_used_max"))} como mucho.");
-        if (F("hard_faults_max") is { } hm) memFoot.Add($"Fallos duros: {Palette.Num(F("hard_faults"), 0)}/s de media, picos de {Palette.Num(hm, 0)}/s.");
-        CardBody(_memLimCard, HwParts.Rows(HwParts.MemLimits, M, "del tiempo de juego", _ => h?.MemSeconds ?? 0),
+        if (F("faults_max") is { } hm) memFoot.Add($"Fallos duros de todo el PC, también por leer archivos: {Palette.Num(F("faults"), 0)}/s de media, picos de {Palette.Num(hm, 0)}/s.");
+        CardBody(_memLimCard, HwParts.Rows(HwParts.MemLimits, M, "del tiempo de juego", c => (HwParts.MemKeys[c] == "hard_faults" ? h?.FaultSeconds : h?.MemSeconds) ?? 0),
             h is null ? "" : Join(memFoot.Count == 0 ? "Sin partidas medidas así en este periodo." : string.Join(" ", memFoot), since));
 
         // ---- memory and the paging file as they are, with the period's peaks

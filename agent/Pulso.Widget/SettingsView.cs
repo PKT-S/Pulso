@@ -24,7 +24,10 @@ public interface ISettingsHost
     void OpenPrefsFolder();
     void Welcome();
     /// <summary>A newer release than the installed one, if the last check found one (Updates.cs).</summary>
-    (string Tag, DateTime? Published)? NewerVersion { get; }
+    Release? NewerVersion { get; }
+    /// <summary>The agent installs it itself: «Actualizar» instead of «Descargar».</summary>
+    bool CanInstallUpdate { get; }
+    void UpdateNow();
 }
 
 /// <summary>
@@ -198,10 +201,16 @@ public sealed class SettingsView : Page
             var check = new Toggle(set.UpdateCheck);
             check.Changed += v => { set.UpdateCheck = v; host.SavePrefs(); };
             about.Children.Add(Row("Avisar de versiones nuevas",
-                $"Tienes la {Updates.Installed}. Dos veces al día pregunta a GitHub cuál es la última; GitHub solo ve tu IP. No descarga ni instala nada por su cuenta.", check));
+                $"Tienes la {Updates.Installed}. Dos veces al día pregunta a GitHub cuál es la última; GitHub solo ve tu IP. Solo instala cuando tú pulsas «Actualizar».", check));
             if (host.NewerVersion is { } n)
-                about.Children.Add(Row($"Pulso {n.Tag} ya está aquí", "Descarga el ZIP y abre «Instalar Pulso.cmd». Tus sesiones y ajustes se quedan.",
-                    new Btn("Descargar", () => Updates.Open(n.Tag), primary: true)));
+            {
+                if (host.CanInstallUpdate && n.Signed)
+                    about.Children.Add(Row($"Pulso {n.Tag} ya está aquí", "Se descarga, se comprueba su firma y se instala sola: Pulso se cierra unos segundos y vuelve. Tus sesiones y ajustes se quedan.",
+                        new Btn("Actualizar", host.UpdateNow, primary: true)));
+                else
+                    about.Children.Add(Row($"Pulso {n.Tag} ya está aquí", "Descarga el ZIP y abre «Instalar Pulso.cmd». Tus sesiones y ajustes se quedan.",
+                        new Btn("Descargar", () => Updates.Open(n.Tag), primary: true)));
+            }
         }
         _about.Body.Children.Add(about);
         Arrange();

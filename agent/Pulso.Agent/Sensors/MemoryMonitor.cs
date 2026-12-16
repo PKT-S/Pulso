@@ -5,7 +5,7 @@ namespace Pulso.Agent.Sensors;
 
 /// <summary>
 /// Everything about RAM, from Windows itself (no driver, no admin):
-///  - PDH counters for the Task Manager breakdown (in use / modified / standby cache / free) and hard faults per second;
+///  - PDH counters for the Task Manager breakdown (in use / modified / standby cache / free);
 ///  - GetPerformanceInfo for the commit charge;
 ///  - NtQuerySystemInformation for each process's private working set (the "Memory" column of Task Manager) and
 ///    hard faults, read straight from one buffer every 5 s instead of opening every process;
@@ -16,12 +16,14 @@ public sealed partial class MemoryMonitor : IDisposable
 {
     private const double Gb = 1024.0 * 1024 * 1024;
     private readonly IntPtr _query;
-    private readonly IntPtr _cModified, _cStandbyCore, _cStandbyNormal, _cStandbyReserve, _cFree, _cPagesIn;
+    private readonly IntPtr _cModified, _cStandbyCore, _cStandbyNormal, _cStandbyReserve, _cFree;
     private readonly double?[] _history = new double?[120];
     private int _historyPos;
     private IntPtr _buf;
     private int _bufSize = 1 << 20;
-    private readonly Dictionary<long, uint> _lastFaults = new();
+    private readonly HardFaultRates _faultRates = new();
+    private double? _faults;
+    private RamFaults? _faultsTop;
     private long _lastProcTick;
     private List<RamProcess> _top = [];
     private volatile RamGame? _game;
@@ -52,7 +54,6 @@ public sealed partial class MemoryMonitor : IDisposable
             _cStandbyNormal = Add(@"\Memory\Standby Cache Normal Priority Bytes");
             _cStandbyReserve = Add(@"\Memory\Standby Cache Reserve Bytes");
             _cFree = Add(@"\Memory\Free & Zero Page List Bytes");
-            _cPagesIn = Add(@"\Memory\Pages Input/sec");
             PdhCollectQueryData(_query);
         }
         _buf = Marshal.AllocHGlobal(_bufSize);
@@ -94,14 +95,13 @@ public sealed partial class MemoryMonitor : IDisposable
         }
         used ??= lhmUsed;
 
-        double? modified = null, standby = null, free = null, pagesIn = null;
+        double? modified = null, standby = null, free = null;
         if (_query != IntPtr.Zero && PdhCollectQueryData(_query) == 0)
         {
             modified = Read(_cModified) / Gb;
             var parts = new[] { Read(_cStandbyCore), Read(_cStandbyNormal), Read(_cStandbyReserve) };
             standby = parts.All(p => p is null) ? null : parts.Sum(p => p ?? 0) / Gb;
             free = Read(_cFree) / Gb;
-            pagesIn = Read(_cPagesIn);
         }
 
         var now = Environment.TickCount64;
@@ -119,7 +119,7 @@ public sealed partial class MemoryMonitor : IDisposable
             Modified = R(modified, 2), Standby = R(standby, 2), Free = R(free, 2),
             Commit = R(commit, 1), CommitLimit = R(commitLimit, 1), CommitPeak = R(commitPeak, 1),
             PageFiles = _pageFiles, PageFileMode = _pageMode, Compressed = R(_compressed, 2),
-            HardFaults = R(pagesIn, 0),
+            HardFaults = _faults, FaultsTop = _faultsTop,
             Game = _game,
             TopOther = _topOther,
             Top = _top, Modules = _modules, History = hist,
@@ -147,7 +147,7 @@ public sealed partial class MemoryMonitor : IDisposable
 
         var dt = _lastProcTick == 0 ? 0 : (now - _lastProcTick) / 1000.0;
         var groups = new Dictionary<string, (long Bytes, int Count)>(StringComparer.OrdinalIgnoreCase);
-        var faults = new Dictionary<long, uint>(_lastFaults.Count);
+        var faults = new List<HardFaultRates.Count>(400);
         RamGame? game = null;
         double? compressed = null;
         var offset = 0;
@@ -161,23 +161,19 @@ public sealed partial class MemoryMonitor : IDisposable
             var namePtr = Marshal.ReadIntPtr(p, 0x40);
             var pid = Marshal.ReadIntPtr(p, 0x50).ToInt64();
             var name = pid == 0 ? "Idle" : namePtr == IntPtr.Zero ? "System" : Marshal.PtrToStringUni(namePtr, nameLen / 2);
-            faults[pid] = hard;
+            if (pid != 0) faults.Add(new(pid, Marshal.ReadInt64(p, 0x20) /* CreateTime */, name, hard));
             // the compressed store lives in the working set of «Memory Compression» (Task Manager's «Comprimida»)
             if (name == "Memory Compression") compressed = Marshal.ReadInt64(p, 0x90) / Gb;
             if (pid != 0)
             {
                 groups[name] = groups.TryGetValue(name, out var g) ? (g.Bytes + priv, g.Count + 1) : (priv, 1);
-                if (pid == gamePid)
-                {
-                    double? rate = dt > 0 && _lastFaults.TryGetValue(pid, out var prev) && hard >= prev ? (hard - prev) / dt : null;
-                    game = new RamGame { Name = name, Gb = Math.Round(priv / Gb, 2), HardFaults = rate is null ? null : Math.Round(rate.Value) };
-                }
+                if (pid == gamePid) game = new RamGame { Name = name, Gb = Math.Round(priv / Gb, 2) };
             }
             if (next == 0) break;
             offset += next;
         }
-        _lastFaults.Clear();
-        foreach (var kv in faults) _lastFaults[kv.Key] = kv.Value;
+        (_faults, var gameFaults, _faultsTop) = _faultRates.Next(faults, dt, gamePid);
+        if (game is not null) game.HardFaults = gameFaults;
         _compressed = compressed;
         _lastProcTick = now;
         if (gamePid != _histPid) { _histPid = gamePid; _gameHist.Clear(); _step = 10; _nextHistTick = 0; _peak = 0; }

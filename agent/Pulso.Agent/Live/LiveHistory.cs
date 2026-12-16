@@ -18,7 +18,7 @@ public sealed class LiveHistory
         "gpu_temp", "gpu_hot", "gpu_load", "gpu_clock", "gpu_power", "vram", "gpu_fan",
         // CPU
         "cpu_temp", "cpu_load", "cpu_clock", "cpu_power", "ccd0", "ccd1",
-        // memory (GB, hard faults a second)
+        // memory (GB); hard_faults is no longer written: it held pages read a second, not faults (see «faults»)
         "ram_used", "commit", "commit_limit", "hard_faults", "standby", "modified", "free", "game_ram",
         // disk (MB/s, %, ms, °C)
         "disk_read", "disk_write", "disk_busy", "disk_lat", "disk_temp",
@@ -29,6 +29,8 @@ public sealed class LiveHistory
         "gpu_limit", "gpu_busy", "bound", "core_max", "dpc_long",
         // the paging files (GB in use, size), compressed RAM (GB), the disk's read and write latency (ms) and queue
         "pf_used", "pf_size", "compressed", "disk_rlat", "disk_wlat", "disk_queue",
+        // hard faults a second of the whole PC, and those with RAM running short (0 while there is enough)
+        "faults", "paging",
     ];
 
     /// <summary>Metrics that are codes: the query counts the seconds of each instead of averaging them.</summary>
@@ -75,7 +77,8 @@ public sealed class LiveHistory
         Put("cpu_temp", c.Temp); Put("cpu_load", c.Cores.Length > 0 ? c.Cores.Average() : null); Put("core_max", c.Cores.Length > 0 ? c.Cores.Max() : null); Put("cpu_clock", c.Clock); Put("cpu_power", c.Power);
         if (c.CcdLoad is { Length: 2 } cl) { Put("ccd0", cl[0]); Put("ccd1", cl[1]); }
         var m = s.Ram;
-        Put("ram_used", m.Used); Put("commit", m.Commit); Put("commit_limit", m.CommitLimit); Put("hard_faults", m.HardFaults);
+        Put("ram_used", m.Used); Put("commit", m.Commit); Put("commit_limit", m.CommitLimit);
+        Put("faults", m.HardFaults); Put("paging", m.HardFaults is null ? null : m.Tight ? m.HardFaults : 0);
         Put("standby", m.Standby); Put("modified", m.Modified); Put("free", m.Free); Put("game_ram", m.Game?.Gb);
         if (m.PageFiles.Count > 0) { Put("pf_used", m.PageFiles.Sum(f => f.Used)); Put("pf_size", m.PageFiles.Sum(f => f.Size)); }
         Put("compressed", m.Compressed);

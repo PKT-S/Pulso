@@ -112,8 +112,15 @@ public sealed class RamInfo
     public string? PageFileMode { get; set; }
     /// <summary>RAM holding compressed pages (Task Manager's «Comprimida»), GB.</summary>
     public double? Compressed { get; set; }
-    /// <summary>Pages read back from disk per second, system-wide (hard faults).</summary>
+    /// <summary>Hard faults per second of every program together, and the one with the most. Reading files mapped in
+    /// memory counts too: they only mean RAM running short when <see cref="Tight"/>.</summary>
     public double? HardFaults { get; set; }
+    public RamFaults? FaultsTop { get; set; }
+    /// <summary>RAM running short: 85 % or more in use. Not the commit charge: at its limit programs fail to get memory,
+    /// but with RAM free nothing is paged out. The same rule as <see cref="TightSql"/>, for what was recorded.</summary>
+    public bool Tight => Total > 0 && Used >= Total * 0.85;
+    /// <summary><see cref="Tight"/> over a row of samples (alias x); $rt = the installed RAM, 0 if unknown.</summary>
+    public const string TightSql = "($rt > 0 AND x.ram_used >= $rt * 0.85)";
     public RamGame? Game { get; set; }
     /// <summary>The program using the most RAM apart from the game (and Windows itself).</summary>
     public RamProcess? TopOther { get; set; }
@@ -141,6 +148,13 @@ public sealed class RamGame
     /// <summary>The game's RAM since it started, one value every <see cref="Step"/> seconds (at most 360 values).</summary>
     public double[] History { get; set; } = [];
     public int Step { get; set; } = 10;
+}
+
+/// <summary>A program and its hard faults per second.</summary>
+public sealed class RamFaults
+{
+    public string Name { get; set; } = "";
+    public double PerSecond { get; set; }
 }
 
 public sealed class RamProcess
@@ -307,7 +321,10 @@ public sealed class SessionSeriesDto
     public List<double?> Ping { get; set; } = [];
     public List<double?> GameRam { get; set; } = [];
     public List<double?> Ram { get; set; } = [];
+    /// <summary>The game's hard faults per second, the worst of each bucket; and only those of the seconds with RAM
+    /// running short (<see cref="RamInfo.Tight"/>): the rest is the game reading its files.</summary>
     public List<double?> HardFaults { get; set; } = [];
+    public List<double?> Paging { get; set; } = [];
     /// <summary>Average load of CCD0 and CCD1, the share of the non-V-Cache CCD parked, and the share of seconds the
     /// game was on CCD1 (0 = always on CCD0), per bucket. Empty for sessions recorded before they existed.</summary>
     public List<double?> Ccd0 { get; set; } = [];
@@ -365,6 +382,8 @@ public sealed class HwLimitsDto
     /// <summary>Memory and disk: seconds measured, and with each limit (ram_full, commit_full, hard_faults,
     /// game_paging; busy, slow, queue, hot). MemSince: as <see cref="Since"/>, for them.</summary>
     public int MemSeconds { get; set; }
+    /// <summary>Seconds with the whole PC's hard faults counted (until 2026-12-11 pages were kept instead).</summary>
+    public int FaultSeconds { get; set; }
     public int DiskSeconds { get; set; }
     public Dictionary<string, int> Mem { get; set; } = [];
     public Dictionary<string, int> Disk { get; set; } = [];

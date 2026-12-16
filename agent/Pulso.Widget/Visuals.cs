@@ -220,6 +220,10 @@ public sealed class Gauge : FrameworkElement
     /// <summary>At 80 % of its Max the ring turns red with a halo. Off for readings where high is what you want (a clock
     /// near its top, a GPU working flat out).</summary>
     public bool Alarm { get; init; } = true;
+    private bool _calm;
+    /// <summary>No amber, red or word however high it reads: what makes the reading bad is missing right now (hard
+    /// faults with RAM to spare are only a program reading files).</summary>
+    public bool Calm { get => _calm; set { if (_calm == value) return; _calm = value; InvalidateVisual(); } }
     /// <summary>The word in red at that point, when "Muy alta" does not fit the reading (a disk: "Casi lleno").</summary>
     public string? AlarmWord { get; init; }
     private double? _marker;
@@ -255,7 +259,7 @@ public sealed class Gauge : FrameworkElement
 
     private int Level()
     {
-        if (_value is not { } v) return 0;
+        if (_value is not { } v || Calm) return 0;
         if (Alarm && Max > 0 && v >= 0.8 * Max) return 2;
         double? w = _warn, c = _crit;
         if (RelativeThresholds) { w *= Max; c *= Max; }

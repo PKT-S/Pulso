@@ -245,18 +245,18 @@ public static partial class Diagnosis
             items.Add(new(Kind.Good, "Temperaturas", $"Bien: GPU máx. {Palette.Num(gpuMax, 0)} °C, CPU máx. {Palette.Num(cpuMax, 0)} °C."));
 
         // ---- memory
-        var faults = d.T.Select((t, i) => (t, hf: d.HardFaults.ElementAtOrDefault(i))).Count(x => x.t > 60 && x.hf >= 300);
+        var faults = d.T.Select((t, i) => (t, hf: d.Paging.ElementAtOrDefault(i))).Count(x => x.t > 60 && x.hf >= 300);
         var ramPeak = Max(d.Ram) ?? s.RamMax;
         var gamePeak = Max(d.GameRam) ?? s.GameRamMax;
         if (faults > 0 || (RamTotal is > 0 && ramPeak / RamTotal >= 0.9))
         {
-            var text = faults > 0 ? $"El juego leyó de disco {faults} {Fmt.Plural(faults, "vez", "veces")} después de cargar: le faltó memoria o Windows la movió al archivo de paginación." : "";
+            var text = faults > 0 ? $"El juego leyó de disco {faults} {Fmt.Plural(faults, "vez", "veces")} después de cargar con la memoria del PC casi llena: le faltó RAM o Windows la movió al archivo de paginación." : "";
             if (RamTotal is > 0 && ramPeak / RamTotal >= 0.9) text += (text == "" ? "" : " ") + $"El PC llegó a {Palette.Num(ramPeak, 1)} de {Palette.Num(RamTotal, 0)} GB.";
             items.Add(new(Kind.Warn, "Memoria", text));
             tryList.Add("Cierra programas que usen mucha memoria antes de jugar (el navegador suele ser el primero).");
         }
         else if (gamePeak is not null)
-            items.Add(new(Kind.Good, "Memoria", $"Sin problemas: el juego usó hasta {Palette.Num(gamePeak, 1)} GB y el PC hasta {Palette.Num(ramPeak, 1)} GB, sin leer de disco."));
+            items.Add(new(Kind.Good, "Memoria", $"Sin problemas: el juego usó hasta {Palette.Num(gamePeak, 1)} GB y el PC hasta {Palette.Num(ramPeak, 1)} GB, sin paginar."));
 
         // ---- network
         var pings = d.Ping.Where(p => p is not null).Select(p => p!.Value).ToList();

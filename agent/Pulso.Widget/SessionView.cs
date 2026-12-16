@@ -228,12 +228,12 @@ public sealed class SessionView : Page
         st.Children.Add(_temp);
 
         var gr = Nn(d.GameRam);
-        st.Children.Add(Sub("Memoria", gr.Length > 0 ? [("Juego", Palette.Ram, false), ("Todo el PC", Palette.Muted, true), ("Leyendo del disco", Palette.Warn, false)] : null));
+        st.Children.Add(Sub("Memoria", gr.Length > 0 ? [("Juego", Palette.Ram, false), ("Todo el PC", Palette.Muted, true), ("Paginando por falta de RAM", Palette.Warn, false)] : null));
         if (gr.Length > 0)
         {
             var top = Math.Ceiling(gr.Concat(Nn(d.Ram)).Max() * 1.1 / 4) * 4;
             _mem.Set(d.T, d.Total, [new TimeChart.Line(d.GameRam, Palette.Ram, "Juego", Area: 0.22), new TimeChart.Line(d.Ram, Palette.Muted, "Todo el PC", Dashed: true, Width: 1.25, Glow: false)], 0, top, top / 4, "GB",
-                Enumerable.Range(0, d.N).Where(i => d.HardFaults[i] >= 300 && d.GameRam[i] is not null).Select(i => new TimeChart.Dot(i, d.GameRam[i]!.Value, Palette.Warn)), _marks);
+                Enumerable.Range(0, d.N).Where(i => d.Paging.ElementAtOrDefault(i) >= 300 && d.GameRam[i] is not null).Select(i => new TimeChart.Dot(i, d.GameRam[i]!.Value, Palette.Warn)), _marks);
             _mem.Tip = i => [$"`{Fmt.Mmss(d.T[i])}`", $"Juego `{Palette.Num(d.GameRam[i], 1)} GB`", $"Todo el PC `{Palette.Num(d.Ram[i], 1)} GB`", .. d.HardFaults[i] is { } hf ? new[] { $"Fallos duros del juego `{Palette.Num(hf, 0)}/s`" } : []];
             st.Children.Add(_mem);
         }

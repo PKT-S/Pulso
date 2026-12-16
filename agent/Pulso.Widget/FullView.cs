@@ -94,7 +94,7 @@ public sealed class FullView : Grid
     private readonly Gauge _commitGauge = new("Comprometida", "GB", 41, Palette.Ram, 0.9, 0.97, 1) { RelativeThresholds = true };
     // the game's own RAM, with its peak as a notch on the ring
     private readonly Gauge _gameRam = new("Juego", "GB", 32, Palette.Ram, 0.6, 0.8, 1) { RelativeThresholds = true };
-    // pages read back from disk: the game's while it runs, the whole PC's otherwise
+    // hard faults: the game's while it runs, the whole PC's otherwise; a warning only with RAM running short
     private readonly Gauge _faultGauge = new("Fallos duros", "/s", 500, Palette.Ram, 50, 300);
     private readonly RamBar _ramBar = new();
     private readonly UniformGrid _legend = new() { Columns = 3, Rows = 1, Margin = new Thickness(0, 6, 0, 0) };
@@ -697,12 +697,14 @@ public sealed class FullView : Grid
         _gameRam.Marker = peak;
         _gameRam.Sub = !game ? "sin juego" : peak is { } pk ? $"pico {Palette.Num(pk, 1)}" : null;
         var hf = game ? gm.N("hardFaults") : ram.N("hardFaults");
+        var tight = ram.B("tight") == true;
+        _faultGauge.Calm = !tight;
         _faultGauge.Set(hf);
-        _faultGauge.Sub = !game || hf is null ? null : hf >= 300 ? "paginando" : hf >= 50 ? "lee del disco" : "sin paginar";
+        _faultGauge.Sub = HwParts.FaultSub(hf, tight, game);
 
         // the line: the game's memory over time, or what to close when memory runs short
         _ramText.Foreground = Palette.Brush(Palette.Text);
-        if (!game) _ramText.Text = "Sin juego: memoria del PC";
+        if (!game) _ramText.Text = HwParts.FaultText(hf, tight, ram.O("faultsTop").S("name")) ?? "Sin juego: memoria del PC";
         else
         {
             var h = gm.Nums("history").Select(x => x ?? 0).ToArray();
@@ -710,9 +712,10 @@ public sealed class FullView : Grid
             var per = Math.Max(1, (int)Math.Round(600 / step));
             double? delta = h.Length > per * 2 ? h[^1] - h[^(1 + per)] : null;
             var rest = used is { } u && gb is { } gg ? $"resto del PC {Palette.Num(u - gg, 1)} GB" : null;
-            var tight = (total is > 0 && used is { } uu && uu / total.Value >= 0.85) || (commit is { } cc && limit is > 0 && cc / limit.Value > 0.9);
+            // also near the commit limit: there programs fail to get memory, even with RAM free
+            var full = tight || (commit is { } cc && limit is > 0 && cc / limit.Value > 0.9);
             var other = ram.O("topOther");
-            if (other.Is() && (other.N("gb") ?? 0) >= 0.5 && (tight || (hf ?? 0) >= 100))
+            if (other.Is() && (other.N("gb") ?? 0) >= 0.5 && full)
             {
                 var count = (int)(other.N("count") ?? 1);
                 _ramText.Text = $"{Pretty(other.S("name") ?? "")} ocupa {Palette.Num(other.N("gb"), 1)} GB{(count > 1 ? $" ({count} procesos)" : "")}: ciérralo si notas tirones";

@@ -30,7 +30,8 @@ public sealed partial class NetworkMonitor : BackgroundService
     private IPAddress? _server;
     private double? _gatewayPing, _internetPing, _serverPing;
     private double? _down, _up;
-    private long _lastRx, _lastTx, _lastBytesTick;
+    private readonly LineRates _lineRates = new();
+    private long _lastBytesTick;
 
     public NetworkMonitor(ILogger<NetworkMonitor> log) => _log = log;
 
@@ -222,25 +223,11 @@ public sealed partial class NetworkMonitor : BackgroundService
 
     private void ReadBytes()
     {
-        long rx = 0, tx = 0;
-        foreach (var n in NetworkInterface.GetAllNetworkInterfaces())
-        {
-            if (n.OperationalStatus != OperationalStatus.Up || n.NetworkInterfaceType == NetworkInterfaceType.Loopback) continue;
-            var s = n.GetIPStatistics();
-            rx += s.BytesReceived;
-            tx += s.BytesSent;
-        }
+        var counts = LineCounters.Read();
         var now = Environment.TickCount64;
-        if (_lastBytesTick > 0)
-        {
-            var dt = (now - _lastBytesTick) / 1000.0;
-            lock (_lock)
-            {
-                _down = Math.Round(Math.Max(0, rx - _lastRx) * 8 / 1e6 / dt, 2);
-                _up = Math.Round(Math.Max(0, tx - _lastTx) * 8 / 1e6 / dt, 2);
-            }
-        }
-        _lastRx = rx; _lastTx = tx; _lastBytesTick = now;
+        var (down, up) = _lineRates.Next(counts, _lastBytesTick > 0 ? (now - _lastBytesTick) / 1000.0 : 0);
+        _lastBytesTick = now;
+        lock (_lock) { _down = down; _up = up; }
     }
 
     // ---------------------------------------------------------------- game server discovery

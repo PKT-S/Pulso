@@ -101,6 +101,7 @@ public static class Synthetic
             }
         return new SeriesData
         {
+            Paging = new double?[t.Length],
             Step = step, T = t, Fps = fps, Gpu = Warm(44, s.GpuMax ?? 60), Cpu = Warm(52, s.CpuMax ?? 70),
             Ping = srv, Server = srv, Internet = inet, ServerLags = lags,
             GameRam = gameRam, Ram = gameRam.Select(v => (double?)Math.Round((v ?? 0) + 11.2 + (r.NextDouble() - 0.5) * 0.2, 1)).ToArray(),
