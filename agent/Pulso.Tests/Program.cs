@@ -73,6 +73,12 @@ Test("Versión del driver de NVIDIA desde la de Windows", () =>
     Eq("621.24", GpuDriver.Nvidia("32.0.16.2124"));
     Eq("552.22", GpuDriver.Nvidia("31.0.15.5222"));
     Eq<string?>(null, GpuDriver.Nvidia("32.0.16"), "formato raro");
+    // with several adapters: NVIDIA over the processor's graphics; AMD's Adrenalin number; Intel's own
+    Eq("621.24", GpuDriver.Pick([("Advanced Micro Devices, Inc.", "31.0.24027.1012", "24.5.1"), ("NVIDIA", "32.0.16.2124", null)]), "NVIDIA antes que la gráfica del procesador");
+    Eq("24.5.1", GpuDriver.Pick([("Intel Corporation", "31.0.101.5590", null), ("Advanced Micro Devices, Inc.", "31.0.24027.1012", "24.5.1")]), "AMD, con su número de Adrenalin");
+    Eq("31.0.24027.1012", GpuDriver.Pick([("Advanced Micro Devices, Inc.", "31.0.24027.1012", null)]), "AMD sin Adrenalin: el de Windows");
+    Eq("31.0.101.5590", GpuDriver.Pick([("Microsoft", "10.0.26100.1", null), ("Intel Corporation", "31.0.101.5590", null)]), "Intel; el adaptador básico de Microsoft no cuenta");
+    Eq<string?>(null, GpuDriver.Pick([("Microsoft", "10.0.26100.1", null)]), "solo el básico de Microsoft");
 });
 
 // ---------------------------------------------------------------- game settings files
