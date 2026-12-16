@@ -8,5 +8,5 @@ namespace Pulso.Agent.Updates;
 /// </summary>
 public static class ReleaseKey
 {
-    public const string PublicKey = "";
+    public const string PublicKey = "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEg+PCRxJBD1j798P046tuwxMPcbJ/QEFOFHuHtXORsxbEXbz2WqGW56zTnNlyaI7MEyMAkrP+Gf+J3Kn8VeiWgg==";
 }
