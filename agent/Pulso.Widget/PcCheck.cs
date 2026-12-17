@@ -29,6 +29,10 @@ public static partial class PcCheck
         Try(() => GameMode(cpuName));
         Try(() => Scheduling(gpuName));
         Try(MemoryIntegrity);
+        Try(Recording);
+        Try(() => ShaderCache(gpuName));
+        Try(() => Utilities(System.Diagnostics.Process.GetProcesses().Select(p => { using (p) return p.ProcessName; }).ToList()));
+        Try(PageFile);
         list.AddRange(await Gpu());
         // the ones to change first, then the ones to know, then what is fine
         return list.OrderBy(i => i.Status switch { "warn" => 0, "info" => 1, _ => 2 }).ToList();
@@ -152,6 +156,71 @@ public static partial class PcCheck
             : [new("ok", "Integridad de memoria desactivada", "No resta rendimiento (tampoco protege el núcleo de Windows de drivers maliciosos).")];
     }
 
+    /// <summary>Xbox Game Bar recording in the background («grabar lo que acaba de pasar»): it encodes video all the time.</summary>
+    private static IEnumerable<CheckItem> Recording()
+    {
+        using var k = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\GameDVR");
+        return k?.GetValue("HistoricalCaptureEnabled") is int v && v == 1
+            ? [new("warn", "Xbox Game Bar graba en segundo plano", "Graba sin parar lo último que pasa en el juego, y eso cuesta rendimiento. Si no lo usas, se quita en Configuración › Juegos › Capturas › «Grabar lo que ha pasado».")]
+            : [new("ok", "Sin grabación en segundo plano de Xbox", "Xbox Game Bar no está grabando mientras juegas.")];
+    }
+
+    /// <summary>NVIDIA's shader cache: when it reaches its size limit the driver throws old shaders away, and games compile
+    /// them again (stutters). Its folder's size is all that can be read; the limit is in NVIDIA's control panel.</summary>
+    private static IEnumerable<CheckItem> ShaderCache(string? gpu)
+    {
+        if (gpu is null || !gpu.Contains("NVIDIA", StringComparison.OrdinalIgnoreCase) && !gpu.Contains("RTX", StringComparison.OrdinalIgnoreCase) && !gpu.Contains("GTX", StringComparison.OrdinalIgnoreCase)) return [];
+        var dir = new System.IO.DirectoryInfo(System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "NVIDIA", "DXCache"));
+        if (!dir.Exists) return [];
+        var gb = dir.EnumerateFiles("*", System.IO.SearchOption.AllDirectories).Sum(f => f.Length) / 1073741824.0;
+        return [new("info", $"Caché de shaders de NVIDIA: {Palette.Num(gb, 1)} GB", "Ahí guarda el driver los shaders ya compilados de tus juegos. Si llega a su tope, borra los viejos y el juego los vuelve a compilar, con tirones. En el Panel de control de NVIDIA › Administrar la configuración 3D › «Tamaño de la caché del sombreador», con 10 GB o más (o «Ilimitado») no pasa.")];
+    }
+
+    /// <summary>RGB and motherboard utilities: they read sensors or drive the lights all the time, and on some PCs cause
+    /// stutters (driver spikes). Process name → what it is.</summary>
+    private static readonly Dictionary<string, string> Utility = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["iCUE"] = "Corsair iCUE", ["MSI.CentralServer"] = "MSI Center", ["MSI Center"] = "MSI Center", ["MSI_Central_Service"] = "MSI Center",
+        ["ArmouryCrate.Service"] = "Armoury Crate", ["ArmouryCrateService"] = "Armoury Crate", ["LightingService"] = "ASUS Aura",
+        ["NZXT CAM"] = "NZXT CAM", ["SignalRgb"] = "SignalRGB", ["RazerAppEngine"] = "Razer Synapse", ["Razer Synapse 3"] = "Razer Synapse",
+        ["lghub"] = "Logitech G HUB", ["lghub_agent"] = "Logitech G HUB", ["SteelSeriesGG"] = "SteelSeries GG", ["GCC"] = "Gigabyte Control Center",
+        ["RGBFusion"] = "Gigabyte RGB Fusion", ["WallpaperEngine"] = "Wallpaper Engine", ["wallpaper64"] = "Wallpaper Engine",
+    };
+
+    public static IEnumerable<CheckItem> Utilities(IReadOnlyList<string> processes)
+    {
+        var found = processes.Where(Utility.ContainsKey).Select(p => Utility[p]).Distinct().Order().ToList();
+        if (found.Count == 0) return [new("ok", "Sin programas de RGB ni de la placa", "Ninguno de los que a veces causan tirones está en marcha.")];
+        var names = found.Count == 1 ? found[0] : string.Join(", ", found.SkipLast(1)) + " y " + found[^1];
+        return [new("info", $"En marcha: {names}", $"Algunos programas de RGB, de la placa o de periféricos leen sensores o cambian las luces sin parar, y en algunos PC causan tirones. Si tienes tirones sin causa clara, ciérralos unas partidas con una nota («sin {found[0]}») y mira «Tus pruebas».")];
+    }
+
+    /// <summary>The paging file: without one, or a small fixed one, a game that fills the committed memory is closed,
+    /// however much RAM is free.</summary>
+    private static IEnumerable<CheckItem> PageFile()
+    {
+        using var k = Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management");
+        if (k?.GetValue("PagingFiles") is not string[] files) return [];
+        return PageFileItems(files);
+    }
+
+    public static IEnumerable<CheckItem> PageFileItems(string[] files)
+    {
+        const string where = "Se cambia en Configuración avanzada del sistema › Rendimiento › Configuración › Opciones avanzadas › Memoria virtual.";
+        var list = files.Select(f => f.Trim()).Where(f => f.Length > 0).ToList();
+        if (list.Count == 0) return [new("warn", "Sin archivo de paginación", "Aunque sobre RAM, algunos juegos se cierran al llenarse la memoria comprometida, que sin él no puede crecer. Mejor dejarlo administrado por Windows. " + where)];
+        var fixedMb = 0L;
+        foreach (var f in list)
+        {
+            var parts = f.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            if (f.StartsWith("?:", StringComparison.Ordinal) || parts.Length < 3 || parts[2] == "0") return [new("ok", "Archivo de paginación administrado por Windows", "Crece cuando hace falta.")];
+            if (long.TryParse(parts[2], out var max)) fixedMb += max;
+        }
+        return fixedMb < 8192
+            ? [new("info", $"Archivo de paginación fijo de {Palette.Num(fixedMb / 1024.0, 0)} GB", "Si un juego llena la memoria comprometida, se cierra: no puede crecer más. Administrado por Windows crece cuando hace falta. " + where)]
+            : [new("ok", $"Archivo de paginación de {Palette.Num(fixedMb / 1024.0, 0)} GB", "Margen de sobra para la memoria comprometida.")];
+    }
+
     // ---------------------------------------------------------------- the graphics card's connection (the agent)
     private static async Task<List<CheckItem>> Gpu()
     {
@@ -185,11 +254,15 @@ public static partial class PcCheck
     private static List<CheckItem> Demo() =>
     [
         new("warn", "Pantalla 2 (1920×1080) a 60 Hz", "Admite 144 Hz a esa resolución. Por encima de 60 FPS no verías la diferencia. Se cambia en Configuración › Sistema › Pantalla › Pantalla avanzada › Frecuencia de actualización."),
+        new("info", "En marcha: MSI Center y Razer Synapse", "Algunos programas de RGB, de la placa o de periféricos leen sensores o cambian las luces sin parar, y en algunos PC causan tirones. Si tienes tirones sin causa clara, ciérralos unas partidas con una nota («sin MSI Center») y mira «Tus pruebas»."),
+        new("info", "Caché de shaders de NVIDIA: 8,4 GB", "Ahí guarda el driver los shaders ya compilados de tus juegos. Si llega a su tope, borra los viejos y el juego los vuelve a compilar, con tirones. En el Panel de control de NVIDIA › Administrar la configuración 3D › «Tamaño de la caché del sombreador», con 10 GB o más (o «Ilimitado») no pasa."),
         new("info", "Integridad de memoria activada", "Protege el núcleo de Windows de drivers maliciosos. En algunos juegos cuesta unos pocos FPS; Microsoft recomienda dejarla, y quitarla es decisión tuya: Seguridad de Windows › Seguridad del dispositivo › Aislamiento del núcleo."),
         new("ok", "Pantalla 1 (2560×1440) a 165 Hz", "La frecuencia más alta que ofrece a esa resolución."),
         new("ok", "Plan de energía: Equilibrado", "El que AMD recomienda para tu X3D: deja aparcar el CCD sin V-Cache mientras juegas."),
         new("ok", "Modo de juego activado", "Windows da prioridad al juego y no instala actualizaciones mientras juegas."),
         new("ok", "Gráfica a PCIe 4.0 x16", "Todas las líneas que admite."),
         new("ok", "Resizable BAR activado", "La CPU puede usar toda la memoria de la gráfica de una vez."),
+        new("ok", "Sin grabación en segundo plano de Xbox", "Xbox Game Bar no está grabando mientras juegas."),
+        new("ok", "Archivo de paginación administrado por Windows", "Crece cuando hace falta."),
     ];
 }

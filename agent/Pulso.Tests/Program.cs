@@ -614,8 +614,104 @@ Test("Wi-Fi: la señal en los tirones de red", () =>
     True(steady.Explain().Contains("interferencias"), steady.Explain());
 });
 
+// ---------------------------------------------------------------- v1.3.0 (2): tests, gains, GPU, overlays, hours, energy, data
+Test("Superposiciones y la gráfica de cada programa: qué DLL es qué", () =>
+{
+    Eq<string?>("Discord", Pulso.Agent.Games.Overlays.Of(@"C:\Users\x\AppData\Local\Discord\app-1.0\modules\discord_hook\DiscordHook64.dll"), "Discord");
+    Eq<string?>("Steam", Pulso.Agent.Games.Overlays.Of(@"\Device\HarddiskVolume3\Program Files (x86)\Steam\GameOverlayRenderer64.dll"), "Steam, con ruta de kernel");
+    Eq<string?>(null, Pulso.Agent.Games.Overlays.Of(@"C:\Windows\System32\d3d11.dll"), "una DLL normal, fuera");
+    Eq<(int, string)?>((1234, "3D"), Pulso.Agent.Sensors.GpuEngines.Parse("pid_1234_luid_0x00000000_0x0000D1B5_phys_0_eng_0_engtype_3D"), "contador de GPU");
+    Eq<(int, string)?>(null, Pulso.Agent.Sensors.GpuEngines.Parse("_Total"), "sin pid, fuera");
+});
+
+Test("Tus pruebas: con y sin una nota, en su mismo juego", () =>
+{
+    var rows = new List<SessionRow>();
+    var t0 = new DateTime(2026, 12, 1, 20, 0, 0);
+    // 8 sessions with Discord (1% low ≈ 80) and 6 without and noted (≈ 92): the gap is real
+    double[] with = [78, 82, 80, 79, 81, 83, 77, 80], without = [91, 93, 92, 94, 90, 92];
+    var id = 1;
+    foreach (var v in with) rows.Add(new SessionRow { Id = id, Game = "g.exe", Start = t0.AddDays(id++), Minutes = 60, Low = v, Stutters = 120, Overlays = "Discord, Steam" });
+    foreach (var v in without) rows.Add(new SessionRow { Id = id, Game = "g.exe", Start = t0.AddDays(id++), Minutes = 60, Low = v, Stutters = 90, Overlays = "Steam", Note = "Sin  Discord" });
+    var r = Tags.Compare(rows, rows);
+    var note = r.Single(x => !x.Overlay);
+    Eq("Sin  Discord".Trim(), note.Tag, "la nota, como se escribió");
+    Eq(6, note.With, "seis con la nota");
+    True(note.Real == true && note.Low > 0.1, $"la nota va mejor: {note.Low}");
+    var discord = r.Single(x => x.Tag == "Discord");
+    True(discord.Real == true && discord.Low < 0, "con Discord, peor");
+    var steam = r.Single(x => x.Tag == "Steam");
+    Eq(0, steam.Without, "Steam en todas: nada con que comparar");
+    Eq<string?>("sin discord", Tags.Key("  Sin   Discord "), "la clave de una nota");
+});
+
+Test("Qué te haría ganar más: por tirones por hora", () =>
+{
+    var levers = Gains.Of([("Pico de CPU", 300), ("Driver", 20), ("Espera al presentar", 10), ("Cambio de presentación", 15), ("Carga desde disco", 5)], 10);
+    Eq("Pico de CPU", levers[0].Title, "lo que más");
+    Near(30, levers[0].PerHour, 0.01, "30 por hora");
+    Eq(25, (int)Math.Round(levers.Single(l => l.Title == "Cambio de presentación").PerHour * 10), "las dos de presentación, juntas");
+    True(levers.All(l => l.Try.Length > 0), "cada una con qué probar");
+    Eq(0, Gains.Of([], 10).Count, "sin tirones, nada");
+});
+
+Test("Tu internet por horas y el consumo", () =>
+{
+    var s = new SessionRow { Start = new DateTime(2026, 12, 1, 21, 30, 0), Minutes = 90, GpuWh = 300, CpuWh = 100 };
+    var h = NetHours.Played([s]);
+    Near(0.5, h[21], 0.001, "media hora a las 21"); Near(1, h[22], 0.001, "una hora a las 22"); Near(0, h[23], 0.001, "nada a las 23");
+    var rate = NetHours.Rate(h, [new DateTime(2026, 12, 1, 22, 10, 0), new DateTime(2026, 12, 1, 22, 40, 0)]);
+    Near(2, rate[22]!.Value, 0.001, "dos por hora a las 22");
+    True(rate[3] is null, "a las 3 no se jugó");
+    Near(400, Energy.Wh(s)!.Value, 0.001, "gráfica y CPU");
+    Near(300, Energy.Wh(new SessionRow { GpuWh = 300 })!.Value, 0.001, "antes, solo la gráfica");
+});
+
+Test("Revisión del PC: programas de RGB y archivo de paginación", () =>
+{
+    var u = PcCheck.Utilities(["explorer", "MSI.CentralServer", "RazerAppEngine", "MSI_Central_Service"]).Single();
+    Eq("info", u.Status, "en marcha: info");
+    True(u.Title.Contains("MSI Center y Razer Synapse"), u.Title);
+    Eq("ok", PcCheck.Utilities(["explorer"]).Single().Status, "sin ninguno");
+    Eq("ok", PcCheck.PageFileItems([@"?:\pagefile.sys"]).Single().Status, "automático");
+    Eq("ok", PcCheck.PageFileItems([@"C:\pagefile.sys 0 0"]).Single().Status, "administrado por el sistema");
+    Eq("info", PcCheck.PageFileItems([@"C:\pagefile.sys 2048 4096"]).Single().Status, "fijo y pequeño");
+    Eq("warn", PcCheck.PageFileItems([""]).Single().Status, "sin archivo");
+});
+
+Test("Tus datos: aligerar quita el detalle y deja las cifras", () =>
+{
+    var file = Path.Combine(Path.GetTempPath(), $"pulso-test-{Guid.NewGuid():N}.db");
+    try
+    {
+        using (var db = new Db(file))
+        {
+            var old = DateTimeOffset.UtcNow.AddMonths(-8).ToUnixTimeMilliseconds();
+            var now = DateTimeOffset.UtcNow.AddDays(-2).ToUnixTimeMilliseconds();
+            var a = db.Insert("INSERT INTO sessions(exe, game, start_ms, end_ms, fps, stutters) VALUES ('t.exe','T',$s,$e,200,5)", ("$s", old), ("$e", old + 600_000));
+            var b = db.Insert("INSERT INTO sessions(exe, game, start_ms, end_ms, fps, stutters) VALUES ('t.exe','T',$s,$e,210,3)", ("$s", now), ("$e", now + 600_000));
+            foreach (var id in new[] { a, b })
+            {
+                for (var t = 0; t < 30; t++) db.Exec("INSERT INTO samples(session_id, t, fps) VALUES ($id, $t, 200)", ("$id", id), ("$t", t));
+                db.Exec("INSERT INTO frame_chunks VALUES ($id, 0, x'0102')", ("$id", id));
+                db.Exec("INSERT INTO events(session_id, t, ms, cause, box) VALUES ($id, 5, 40, 'Pico de CPU', x'01')", ("$id", id));
+            }
+            var care = new DataCare(db);
+            Eq(1, care.Read(6).Old, "una sesión antigua");
+            Eq(1, care.Trim(6).Sessions, "aligerada");
+            Eq(0, db.Query("SELECT COUNT(*) FROM samples WHERE session_id=$id", r => r.GetInt32(0), ("$id", a))[0], "sin muestras");
+            Eq(30, db.Query("SELECT COUNT(*) FROM samples WHERE session_id=$id", r => r.GetInt32(0), ("$id", b))[0], "la reciente, intacta");
+            Eq(1, db.Query("SELECT COUNT(*) FROM events WHERE session_id=$id AND box IS NULL", r => r.GetInt32(0), ("$id", a))[0], "el tirón se queda, sin su caja");
+            Eq(200.0, db.Query("SELECT fps FROM sessions WHERE id=$id", r => r.GetDouble(0), ("$id", a))[0], "sus cifras se quedan");
+            Eq(0, care.Read(6).Old, "ya no queda ninguna por aligerar");
+            Eq(0, care.Trim(6).Sessions, "dos veces: nada");
+        }
+    }
+    finally { foreach (var f in new[] { file, file + "-wal", file + "-shm" }) try { File.Delete(f); } catch { } }
+});
+
 Console.WriteLine($"{passed} bien, {failed} {(failed == 1 ? "fallo" : "fallos")}");
 return failed;
 
 /// <summary>Changed only to get a build Smart App Control lets run (it judges each new file on its own).</summary>
-internal static class Build { public static readonly int BuildSalt = 41; }
+internal static class Build { public static readonly int BuildSalt = 42; }

@@ -47,6 +47,11 @@ public sealed class AnalysisView : Page
     private readonly Card _memLimCard, _memCard, _diskLimCard, _diskCard;
     // «Tu PC»: the settings that cost performance, and what went wrong (Windows' event logs)
     private readonly Card _checkCard, _stabCard;
+    // «Tus pruebas» (notes and overlays, with and without) and «Qué te haría ganar más» (the causes, per hour)
+    private readonly Card _tagCard, _gainCard;
+    // «Tu internet por horas» and «Consumo»: a bar per hour of the day, a bar per day
+    private readonly Card _hourCard, _energyCard;
+    private readonly SparkBars _hourBars = new(Palette.Net) { Height = 72 }, _energyBars = new(Palette.Warn) { Height = 72 };
     private int _pcGen;
     private string? _cpuName, _gpuName;
     private List<CheckItem>? _checks;
@@ -123,6 +128,10 @@ public sealed class AnalysisView : Page
         _expCard = NewCard(Palette.Warn, "Prueba de tirones");
         _checkCard = NewCard(Palette.Pos, "Revisión del PC");
         _stabCard = NewCard(Palette.Neg, "Estabilidad");
+        _tagCard = NewCard(Palette.Warn, "Tus pruebas");
+        _gainCard = NewCard(Palette.Pos, "Qué te haría ganar más");
+        _hourCard = NewCard(Palette.Net, "Tu internet por horas");
+        _energyCard = NewCard(Palette.Warn, "Consumo");
         _expBtn = new Btn("Empezar la prueba", ToggleExperiment, height: 28);
         _expCard.MetaElement(_expBtn);
 
@@ -221,8 +230,10 @@ public sealed class AnalysisView : Page
         g.Add((_gameCard, half)); g.Add((_trendCard, half));
         g.Add((_daysCard, half)); g.Add((_heatCard, half));
         g.Add((_causeCard, half)); g.Add((_expCard, half));
+        g.Add((_tagCard, half)); g.Add((_gainCard, half));
         // every area a pair of twin cards in the same grid (where from · the latest), then the sessions the full width
         g.Add((_netCauseCard, half)); g.Add((_netListCard, half));
+        g.Add((_hourCard, half)); g.Add((_energyCard, half));
         g.Add((_boundCard, half)); g.Add((_gpuLimCard, half));
         g.Add((_cpuLimCard, half)); g.Add((_procCard, half));
         g.Add((_memLimCard, half)); g.Add((_memCard, half));
@@ -233,7 +244,7 @@ public sealed class AnalysisView : Page
         cards.Margin = new Thickness(-12, 12, -12, 0);
         Body.Children.Add(cards);
         Detach(_foot); Body.Children.Add(_foot);
-        EnterOnce(_filter, _kTime, _kCount, _kAvg, _kStreak, _gameCard, _trendCard, _daysCard, _heatCard, _causeCard, _expCard, _netCauseCard, _netListCard, _boundCard, _gpuLimCard, _cpuLimCard, _procCard, _memLimCard, _memCard, _diskLimCard, _diskCard, _checkCard, _stabCard, _sesCard);
+        EnterOnce(_filter, _kTime, _kCount, _kAvg, _kStreak, _gameCard, _trendCard, _daysCard, _heatCard, _causeCard, _expCard, _netCauseCard, _netListCard, _boundCard, _gpuLimCard, _cpuLimCard, _procCard, _memLimCard, _memCard, _diskLimCard, _diskCard, _checkCard, _stabCard, _tagCard, _gainCard, _hourCard, _energyCard, _sesCard);
     }
 
     private void Refresh(bool animate)
@@ -294,7 +305,141 @@ public sealed class AnalysisView : Page
         NetCards();
         HwCards();
         PcCards();
+        TagCard();
+        EnergyCard(animate);
         Sessions(animate);
+    }
+
+    // ------------------------------------------------------------------ your tests, and what would gain most
+    /// <summary>«Tus pruebas»: each note and each overlay of the period, its sessions against the rest of their game.</summary>
+    private void TagCard()
+    {
+        var results = Tags.Compare(_sum.Sessions, History.Sessions);
+        var rows = new StackPanel();
+        var k = 0;
+        foreach (var r in results.Take(6))
+        {
+            var title = r.Overlay ? $"Con {r.Tag}" : $"«{r.Tag}»";
+            string text;
+            var tone = Palette.Muted;
+            if (r.With < 2)
+                text = r.Overlay ? $"En {r.With} sesión: con una más ya se puede comparar." : $"En {r.With} sesión: escríbela en otra más y se podrá comparar.";
+            else if (r.Without < 2)
+                text = r.Overlay ? $"En todas tus partidas: no hay ninguna sin {r.Tag} con la que comparar. Desactívala unas partidas y aquí saldrá si cambia algo."
+                                 : "No hay sesiones del mismo juego sin ella con las que comparar.";
+            else if (r.Low is not { } low)
+                text = $"{r.With} con y {r.Without} sin, pero sin 1% low que comparar.";
+            else
+            {
+                var range = r.LowLo is { } lo && r.LowHi is { } hi ? $" (entre {Bound(lo)} y {Bound(hi)} %)" : "";
+                var verdict = r.Real == true ? "un cambio real" : "cabe en lo que varían tus sesiones";
+                var st = r.Stutters is { } s ? $" Tirones por hora, {Ui.Signed(s * 100, 0)} %{(r.StuttersReal == true ? ", también real" : "")}." : "";
+                text = $"{r.With} {Fmt.Plural(r.With, "sesión", "sesiones")} con y {r.Without} sin. 1% low {Ui.Signed(low * 100, 0)} %{range}: {verdict}.{st}";
+                if (r.Real == true) tone = low > 0 ? Palette.Pos : Palette.Neg;
+            }
+            rows.Children.Add(PcRow(tone, title, text, k++ > 0));
+        }
+        if (rows.Children.Count == 0)
+            rows.Children.Add(PcRow(Palette.Muted, "Sin pruebas todavía", "Escribe una nota en tus sesiones («sin Discord», «EXPO off», «ratón nuevo») y aquí se compara cómo fueron con y sin ella. Las superposiciones que se enganchan al juego (Discord, Steam, NVIDIA…) salen solas.", false));
+        _tagCard.Meta = results.Count > 0 ? $"{results.Count} {Fmt.Plural(results.Count, "prueba", "pruebas")}" : "";
+        CardBody(_tagCard, rows, "Cada sesión se compara con las de su juego sin esa nota o superposición, con el mismo intervalo del 95 % que «¿mejoró de verdad?».");
+    }
+
+    /// <summary>«Qué te haría ganar más»: the period's stutter causes as stutters per hour, with what to try for each.</summary>
+    private void GainCard(PeriodCauses? c)
+    {
+        var hours = (c?.Minutes is > 0 ? c.Minutes.Value : _sum.Total) / 60;
+        var levers = Gains.Of(c?.Causes ?? [], hours);
+        var rows = new StackPanel();
+        var k = 0;
+        foreach (var l in levers)
+            rows.Children.Add(PcRow(CauseColor(l.Title), l.Title, $"{Palette.Num(l.PerHour, 1)} tirones por hora, el {Palette.Num(l.Share * 100, 0)} % de todos. {l.Try}", k++ > 0));
+        if (rows.Children.Count == 0)
+            rows.Children.Add(PcRow(Palette.Muted, "Nada que mejorar a la vista", c is null ? "Sin conexión con el agente de Pulso." : "Sin tirones analizados en este periodo: juega una partida y aquí saldrá qué te costó más.", false));
+        _gainCard.Meta = levers.Count > 0 ? $"{Palette.Num(levers.Sum(l => l.PerHour), 1)} tirones/h en estas" : "";
+        var warn = _checks?.Count(x => x.Status == "warn") ?? 0;
+        CardBody(_gainCard, rows, "De más a menos tirones por hora de juego: lo de arriba es lo que más se notaría." + (warn > 0 ? $" Además, la «Revisión del PC» tiene {warn} {Fmt.Plural(warn, "cosa", "cosas")} para cambiar." : ""));
+    }
+
+    // ------------------------------------------------------------------ your internet by the hour, and the energy
+    /// <summary>A row of small labels under a bar chart: first, middle and last.</summary>
+    private static Grid Axis(string a, string b, string c)
+    {
+        var g = new Grid { Margin = new Thickness(0, 4, 0, 0) };
+        foreach (var (t, h) in new[] { (a, HorizontalAlignment.Left), (b, HorizontalAlignment.Center), (c, HorizontalAlignment.Right) })
+        { var l = Label(t, 11.5); l.HorizontalAlignment = h; g.Children.Add(l); }
+        return g;
+    }
+
+    /// <summary>«Tu internet por horas»: network lags with a game open, per hour of play at each hour of the day.</summary>
+    private void HourCard(List<NetLag> lags, bool offline)
+    {
+        var games = lags.Where(l => l.Exe is not null).ToList();
+        var played = NetHours.Played(_sum.Sessions);
+        var rate = NetHours.Rate(played, games.Select(l => l.Start));
+        _hourBars.Set(rate.Select(r => r ?? 0).ToArray(), true);
+        _hourBars.Tip = i => [$"De {i} a {(i + 1) % 24} h", rate[i] is { } r ? $"`{Palette.Num(r, 1)}` tirones de red por hora" : "Menos de media hora jugada", $"{Ui.Duration(played[i] * 60)} jugadas"];
+        var rows = new StackPanel();
+        rows.Children.Add(_hourBars.Parent is Panel p0 ? Detached(_hourBars, p0) : _hourBars);
+        rows.Children.Add(Axis("0 h", "12 h", "23 h"));
+        var foot = new List<string>();
+        var known = Enumerable.Range(0, 24).Where(i => rate[i] is not null).ToList();
+        if (offline) foot.Add("Sin conexión con el agente de Pulso.");
+        else if (known.Count < 3) foot.Add("Juega a distintas horas y aquí se verá si tu internet va peor a alguna.");
+        else
+        {
+            var worst = known.MaxBy(i => rate[i]!.Value);
+            var best = known.MinBy(i => rate[i]!.Value);
+            foot.Add(rate[worst] is > 0
+                ? $"Peor, de {worst} a {(worst + 1) % 24} h: {Palette.Num(rate[worst], 1)} tirones de red por hora de juego; mejor, de {best} a {(best + 1) % 24} h ({Palette.Num(rate[best], 1)})."
+                : "Ningún tirón de red jugando, a ninguna hora.");
+            // the ping too: sessions that started around the worst hour against the rest
+            var near = _sum.Sessions.Where(s => s.Ping is not null && Math.Abs(s.Start.Hour - worst) <= 1).ToList();
+            var rest = _sum.Sessions.Where(s => s.Ping is not null && Math.Abs(s.Start.Hour - worst) > 1).ToList();
+            if (near.Count >= 2 && rest.Count >= 2 && rate[worst] is > 0)
+                foot.Add($"Ping medio a esas horas, {Palette.Num(near.Average(s => s.Ping!.Value), 0)} ms; el resto, {Palette.Num(rest.Average(s => s.Ping!.Value), 0)} ms.");
+        }
+        _hourCard.Meta = games.Count > 0 ? $"{games.Count} {Fmt.Plural(games.Count, "tirón", "tirones")} jugando" : "";
+        CardBody(_hourCard, rows, string.Join(" ", foot));
+    }
+
+    /// <summary>An interval's bound as a signed percentage: with a decimal near zero, so «−0,3» is not shown as «0» next
+    /// to «un cambio real».</summary>
+    private static string Bound(double frac) => Ui.Signed(frac * 100, Math.Abs(frac * 100) < 1.5 ? 1 : 0);
+
+    private static UIElement Detached(UIElement e, Panel from) { from.Children.Remove(e); return e; }
+
+    /// <summary>«Consumo»: kWh of the graphics card and the CPU per day of the period, and what it cost.</summary>
+    private void EnergyCard(bool animate)
+    {
+        var price = Settings.Current?.EnergyPrice ?? 0.15;
+        var perDay = new double[_days];
+        foreach (var s in _sum.Sessions)
+        {
+            var i = (int)(s.Day - _sum.From).TotalDays;
+            if (i >= 0 && i < _days && Energy.Wh(s) is { } wh) perDay[i] += wh / 1000;
+        }
+        _energyBars.Set(perDay, animate);
+        _energyBars.Tip = i => [Fmt.LongDate(_sum.From.AddDays(i)), perDay[i] > 0 ? $"`{Palette.Num(perDay[i], 2)}` kWh · {Palette.Num(perDay[i] * price, 2)} €" : "Sin jugar"];
+        var rows = new StackPanel();
+        rows.Children.Add(_energyBars.Parent is Panel p0 ? Detached(_energyBars, p0) : _energyBars);
+        rows.Children.Add(Axis(Fmt.ShortDate(_sum.From), "", Fmt.ShortDate(_sum.From.AddDays(_days - 1))));
+        var measured = _sum.Sessions.Where(s => Energy.Wh(s) is not null).ToList();
+        var kwh = perDay.Sum();
+        var foot = new List<string>();
+        if (measured.Count == 0) foot.Add("Sin sesiones con el consumo medido en este periodo.");
+        else
+        {
+            var hours = measured.Sum(s => s.Minutes) / 60;
+            if (hours > 0) foot.Add($"{Palette.Num(kwh * 1000 / hours, 0)} W de media jugando.");
+            var top = measured.GroupBy(s => s.Game).Select(g => (Game: g.Key, W: g.Sum(s => Energy.Wh(s)!.Value) / Math.Max(0.01, g.Sum(s => s.Minutes) / 60))).MaxBy(x => x.W);
+            if (_game is null && measured.Select(s => s.Game).Distinct().Count() > 1) foot.Add($"El que más gasta: {History.Game(top.Game).Name}, {Palette.Num(top.W, 0)} W.");
+            foot.Add($"Solo la gráfica{(measured.Any(s => s.CpuWh is not null) ? " y la CPU" : "")}: la placa, la RAM, los ventiladores y la pantalla suman algo más.");
+            if (measured.Any(s => s.CpuWh is null) && measured.Any(s => s.CpuWh is not null)) foot.Add("La CPU, desde el 17 dic.");
+            foot.Add($"A {Palette.Num(price, 2)} €/kWh (se cambia en Ajustes).");
+        }
+        _energyCard.Meta = kwh > 0 ? $"{Palette.Num(kwh, 1)} kWh · {Palette.Num(kwh * price, 2)} €" : "";
+        CardBody(_energyCard, rows, string.Join(" ", foot));
     }
 
     // ------------------------------------------------------------------ your PC: the review and its stability
@@ -459,6 +604,7 @@ public sealed class AnalysisView : Page
         }
         _netCauseCard.Meta = list.Count > 0 ? $"{list.Count} {Fmt.Plural(list.Count, "tirón", "tirones")}" : "";
         CardBody(_netCauseCard, rows, string.Join(" ", foot));
+        HourCard(list, lags is null);
         _netListCard.Meta = list.Count > 5 ? $"5 de {list.Count}" : "";
         CardBody(_netListCard, new NetLagList(list, 5, showGame: _game is null, "Tu red ha ido estable: ningún tirón."),
             lags is null ? "" : "Pulso mide cada segundo el ping a tu router, a internet y al servidor del juego. El detalle, al pulsar «Red» en En vivo.");
@@ -598,6 +744,7 @@ public sealed class AnalysisView : Page
         if (gen != _stutterGen) return;
         CausesCard(causes);
         ExperimentCard(exp);
+        GainCard(causes);
     }
 
     private void CausesCard(PeriodCauses? c)
@@ -925,7 +1072,7 @@ public sealed class AnalysisView : Page
             // is it real, or within how much sessions vary anyway?
             if (e.Lo is { } lo && e.Hi is { } hi)
             {
-                var range = $"entre {Ui.Signed(lo * 100, 0)} y {Ui.Signed(hi * 100, 0)} %";
+                var range = $"entre {Bound(lo)} y {Bound(hi)} %";
                 _trendNote.Inlines.Add(new System.Windows.Documents.Run(e.Real == true
                     ? $" · un cambio real ({range}, con {e.NBefore} y {e.NAfter} sesiones)."
                     : $" · cabe en lo que varían tus sesiones ({range}): con más partidas se sabrá si es real."));

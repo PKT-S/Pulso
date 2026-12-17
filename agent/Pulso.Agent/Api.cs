@@ -66,8 +66,8 @@ public static class Api
             var drivers = db.Query("SELECT name, count, total_ms, max_ms, over1, over4 FROM drivers WHERE session_id=$id ORDER BY total_ms DESC",
                 r => new { name = r.GetString(0), count = r.GetInt64(1), totalMs = r.GetDouble(2), maxMs = r.GetDouble(3), over1 = r.GetInt64(4), over4 = r.GetInt64(5) },
                 ("$id", id));
-            var procs = db.Query("SELECT name, normal, at_stutters, flagged, stutters FROM procs WHERE session_id=$id ORDER BY at_stutters - normal DESC",
-                r => new { name = r.GetString(0), normal = r.GetDouble(1), atStutters = r.GetDouble(2), flagged = r.GetInt32(3), stutters = r.GetInt32(4) },
+            var procs = db.Query("SELECT name, normal, at_stutters, flagged, stutters, gpu_normal, gpu_at FROM procs WHERE session_id=$id ORDER BY at_stutters - normal DESC",
+                r => new { name = r.GetString(0), normal = r.GetDouble(1), atStutters = r.GetDouble(2), flagged = r.GetInt32(3), stutters = r.GetInt32(4), gpuNormal = Db.D(r, 5), gpuAt = Db.D(r, 6) },
                 ("$id", id));
             var s = db.Query("SELECT composed, sensor_duty, (end_ms - start_ms) / 1000.0 FROM sessions WHERE id=$id",
                 r => new { composed = Db.D(r, 0), sensorDuty = Db.D(r, 1), seconds = Db.D(r, 2) }, ("$id", id));
@@ -104,7 +104,7 @@ public static class Api
                 SELECT d.name, SUM(d.total_ms), MAX(d.max_ms), SUM(d.over1) FROM drivers d JOIN sessions s ON s.id = d.session_id
                 WHERE {Where} GROUP BY d.name ORDER BY SUM(d.total_ms) DESC LIMIT 8
                 """, r => new { name = r.GetString(0), msPerMin = minutes > 0 ? Math.Round(r.GetDouble(1) / minutes, 2) : 0, maxMs = r.GetDouble(2), over1 = r.GetInt64(3) }, P());
-            return Results.Ok(new { causes, older, drivers });
+            return Results.Ok(new { causes, older, drivers, minutes = Math.Round(minutes, 1) });
         });
 
         app.MapGet("/api/experiment", (Experiment exp, Db db) => Results.Ok(new

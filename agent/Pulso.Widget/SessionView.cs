@@ -732,7 +732,22 @@ public sealed class SessionView : Page
             var expected = c.Precise * Math.Min(1, duty + avgMs / 1000);
             progFoot = $"Las lecturas de sensores de Pulso coincidieron con {c.DuringSensors} de {c.Precise} tirones; por azar serían unas {Palette.Num(expected, 0)}.";
         }
+        // and the graphics card: who took it from the game (hardware acceleration in Chrome, Discord…)
+        var gpuNote = GpuNote(c.Gpu);
+        if (gpuNote != "") progFoot = (progFoot + " " + gpuNote).Trim();
         Fill(_prog, progRows, progFoot, "normal → en los tirones");
+    }
+
+    /// <summary>One sentence on the other programs' use of the graphics card: the one that rose most at the stutters, or
+    /// the busiest; "" when it was not measured.</summary>
+    public static string GpuNote(List<(string Name, double Normal, double At)> gpu)
+    {
+        if (gpu.Count == 0) return "";
+        var up = gpu.Where(g => g.At >= 3 && g.At - g.Normal >= 2 && g.At >= g.Normal * 1.5).MaxBy(g => g.At - g.Normal);
+        if (up.Name is not null)
+            return $"En la gráfica, {up.Name} subió de {Palette.Num(up.Normal, 0)} % a {Palette.Num(up.At, 0)} % en los tirones: si tiene «aceleración por hardware» en sus ajustes, prueba a quitarla.";
+        var busy = gpu.MaxBy(g => g.Normal);
+        return busy.Normal >= 3 ? $"En la gráfica, el que más: {busy.Name}, un {Palette.Num(busy.Normal, 0)} %, igual en los tirones." : "Ningún otro programa usó la gráfica de forma notable.";
     }
 
     private static void Fill(Card card, StackPanel rows, string foot, string meta)

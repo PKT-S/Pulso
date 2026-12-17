@@ -86,6 +86,18 @@ public sealed class Db : IDisposable
         AddColumn("samples", "faults", "REAL");
         // Your own note on a session («ratón nuevo», «con amigos») (2026-12-17), written from the widget.
         AddColumn("sessions", "note", "TEXT");
+        // The overlays hooked into the game, the energy used, the CPU's power each second, the other programs' use of the
+        // graphics card (2026-12-17). The GPU's energy is worked out once for older sessions from their samples.
+        AddColumn("sessions", "overlays", "TEXT");
+        AddColumn("sessions", "gpu_wh", "REAL");
+        AddColumn("sessions", "cpu_wh", "REAL");
+        AddColumn("samples", "cpu_power", "REAL");
+        // 1: its samples and frame times were removed in «Tus datos» (Storage.DataCare); its figures stay.
+        AddColumn("sessions", "trimmed", "INTEGER");
+        Exec("""
+            UPDATE sessions SET gpu_wh = COALESCE((SELECT SUM(sa.gpu_power) / 3600.0 FROM samples sa WHERE sa.session_id = sessions.id), -1)
+            WHERE gpu_wh IS NULL AND end_ms IS NOT NULL
+            """);
         Exec("""
             UPDATE sessions SET gpu_hot = COALESCE((SELECT AVG(sa.gpu_temp) FROM samples sa WHERE sa.session_id = sessions.id AND sa.gpu_load >= 90 AND sa.gpu_temp IS NOT NULL), -1),
                                 cpu_hot = COALESCE((SELECT AVG(sa.cpu_temp) FROM samples sa WHERE sa.session_id = sessions.id AND sa.gpu_load >= 90 AND sa.cpu_temp IS NOT NULL), -1)
@@ -99,6 +111,9 @@ public sealed class Db : IDisposable
             CREATE TABLE IF NOT EXISTS covers(session_id INTEGER NOT NULL, t REAL NOT NULL, mode INTEGER, game_class TEXT, fills INTEGER, windows TEXT);
             CREATE INDEX IF NOT EXISTS covers_session ON covers(session_id);
             """);
+        // the other programs' share of the graphics card, usually and at stutters (2026-12-17)
+        AddColumn("procs", "gpu_normal", "REAL");
+        AddColumn("procs", "gpu_at", "REAL");
         // Until 2026-11-28 a stutter was put on a driver from the busiest CPU's whole DPC time, which on CPU 0 is never
         // small: every such "Driver" was a false positive (no driver held a CPU more than 1.5 ms). Relabelled once.
         Exec("""

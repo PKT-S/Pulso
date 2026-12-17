@@ -109,6 +109,15 @@ public static partial class Diagnosis
             items.Add(new(kind, "Tirones", text, worst?.T));
         }
 
+        // ---- overlays hooked into the game (from 2026-12-17): each one draws over every frame
+        if (Tags.OverlaysOf(s) is { Count: > 0 } hooked)
+        {
+            var names = hooked.Count == 1 ? hooked[0] : string.Join(", ", hooked.SkipLast(1)) + " y " + hooked[^1];
+            items.Add(new(Kind.Info, "Superposiciones", $"Se engancharon al juego: {names}. Cada una dibuja encima del juego en cada frame. Si tienes tirones, quita las que no uses unas partidas: «Tus pruebas», en Análisis, compara las sesiones con y sin cada una."));
+        }
+        if (s.Trimmed)
+            items.Add(new(Kind.Info, "Sesión aligerada", "Su detalle segundo a segundo se borró en Ajustes › Tus datos para ahorrar espacio: quedan sus cifras, sus tirones y sus causas, pero no se puede repetir."));
+
         // ---- shaders or loading: stutters with no other cause bunched in the first minutes of each match
         var unclear = d.Events.Where(e => e.Ms < 500 && e.Cause is "Sin causa clara" or "Carga desde disco").ToList();
         if (unclear.Count >= 6 && s.Minutes >= 10)

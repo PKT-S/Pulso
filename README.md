@@ -205,6 +205,19 @@ se queda ese trozo de pantalla como la barra de tareas: las ventanas maximizadas
   dice, y si es la primera sesión tras un driver o un parche.
 - **Notas**: cada sesión tiene una casilla para escribir una nota («ratón nuevo», «con amigos»), que sale también en
   la evolución de *Análisis*.
+- **Tus pruebas** (en *Análisis*): compara las sesiones con y sin cada nota («sin Discord», «EXPO off») y con y sin
+  cada superposición enganchada al juego (Discord, Steam, NVIDIA, RivaTuner, OBS…), dentro del mismo juego y con el
+  mismo intervalo del 95 %. Las superposiciones las detecta el agente por las DLL que Windows carga en el juego, sin
+  abrir el proceso del juego (los anticheats vigilan eso).
+- **Qué te haría ganar más**: las causas de tus tirones ordenadas por tirones por hora, cada una con qué probar.
+- **La gráfica de otros programas**: además de la CPU, cuánto usan Chrome, Discord y compañía la gráfica, de normal y
+  en los tirones (si sube en ellos, la sesión sugiere quitar su aceleración por hardware).
+- **Revisión del PC**, además: la grabación en segundo plano de Xbox, el tamaño de la caché de shaders de NVIDIA, los
+  programas de RGB o de la placa en marcha (iCUE, MSI Center, Armoury Crate…) y el archivo de paginación.
+- **Tu internet por horas** y **Consumo** (en *Análisis*): los tirones de red por hora de juego a cada hora del día, y
+  los kWh de la gráfica y la CPU con lo que cuestan (el precio de la luz se pone en *Ajustes*).
+- **Tus datos** (en *Ajustes*): el tamaño de la base de datos, una copia en `Documentos\Pulso\Copias` y aligerar las
+  sesiones de hace más de 6 meses (se borra su detalle segundo a segundo; se quedan sus cifras, tirones y causas).
 
 ## Seguridad
 
@@ -213,7 +226,10 @@ El agente corre como administrador, así que no debe poder usarse como puerta de
 - **Solo se ejecuta como administrador desde Program Files**, donde los usuarios normales no pueden escribir: nadie
   puede cambiar su exe, sus DLL ni PresentMon por los suyos. Desde otra carpeta se niega a arrancar elevado.
 - **Solo escribe en `%ProgramData%\Pulso`**, una carpeta suya con permisos solo para SYSTEM y Administradores. Si
-  alguien la crea antes (o pone un enlace), la aparta y crea la suya. Nunca escribe en carpetas de usuario.
+  alguien la crea antes (o pone un enlace), la aparta y crea la suya. Nunca escribe en carpetas de usuario: la copia
+  de *Tus datos* la hace el agente dentro de esa carpeta, se la pasa al widget por la tubería (que solo abren tu
+  usuario y los administradores) y la guarda el widget, como tu usuario. Copiar y aligerar piden la cabecera
+  `X-Pulso`, como el resto de cambios, y no se hacen mientras se graba una partida.
 - **PresentMon** se comprueba (SHA-256 y firma de Intel) al instalar, y el agente vuelve a comprobar el hash antes de
   cada arranque.
 - **Sin red ni web**: el agente no abre ningún puerto. El widget le habla por una tubería con nombre de Windows

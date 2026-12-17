@@ -103,9 +103,9 @@ public sealed class SessionRecorder(Db db, ILogger<SessionRecorder> log)
                 INSERT OR REPLACE INTO samples(session_id, t, fps, ft, low1, gpu_temp, cpu_temp, gpu_load, gpu_power, ping, game_ram, game_hf, ram_used,
                                                ccd0_load, ccd1_load, other_parked, game_ccd, cond, pc_lat, srv_ping, inet_ping, away,
                                                gpu_limit, bound, core_max, cpu_clock, gpu_clock, dpc_long,
-                                               mem_commit, mem_limit, faults, pf_used, disk_busy, disk_lat, disk_queue, disk_temp, disk_read)
+                                               mem_commit, mem_limit, faults, pf_used, disk_busy, disk_lat, disk_queue, disk_temp, disk_read, cpu_power)
                 VALUES ($id, $t, $fps, $ft, $low, $gt, $ct, $gl, $gp, $ping, $gr, $hf, $ru, $c0, $c1, $op, $gc, $cond, $pcl, $sp, $ip, $away,
-                        $glim, $bound, $cmax, $cclk, $gclk, $dpc, $cm, $cl, $hf2, $pf, $db, $dl, $dq, $dt, $dr)
+                        $glim, $bound, $cmax, $cclk, $gclk, $dpc, $cm, $cl, $hf2, $pf, $db, $dl, $dq, $dt, $dr, $cpw)
                 """,
                 ("$id", _id), ("$t", t), ("$fps", R(fps)), ("$ft", R(ft)), ("$low", R(low1)), ("$gt", R(gpuTemp)), ("$ct", R(cpuTemp)),
                 ("$gl", R(gpuLoad)), ("$gp", R(gpuPower)), ("$ping", server is null ? null : R(ping)),
@@ -114,7 +114,7 @@ public sealed class SessionRecorder(Db db, ILogger<SessionRecorder> log)
                 ("$op", R(otherParked)), ("$gc", gameCcd), ("$cond", cond), ("$pcl", R(pcLat)), ("$sp", R(serverPing)), ("$ip", R(internetPing)), ("$away", away ? 1 : 0),
                 ("$glim", hw?.GpuLimit), ("$bound", hw?.Bound), ("$cmax", R(hw?.CoreMax)), ("$cclk", R(hw?.CpuClock)), ("$gclk", R(hw?.GpuClock)), ("$dpc", R(hw?.DpcLong)),
                 ("$cm", R(hw?.Commit)), ("$cl", R(hw?.CommitLimit)), ("$hf2", R(hw?.HardFaults)), ("$pf", R(hw?.PfUsed)),
-                ("$db", R(hw?.DiskBusy)), ("$dl", R(hw?.DiskLat)), ("$dq", R(hw?.DiskQueue)), ("$dt", R(hw?.DiskTemp)), ("$dr", R(hw?.DiskRead)));
+                ("$db", R(hw?.DiskBusy)), ("$dl", R(hw?.DiskLat)), ("$dq", R(hw?.DiskQueue)), ("$dt", R(hw?.DiskTemp)), ("$dr", R(hw?.DiskRead)), ("$cpw", R(hw?.CpuPower)));
             if (_chunk.Count > 0 && t - _chunkT0 >= 10) FlushChunk(t);
         }
     }
@@ -181,7 +181,7 @@ public sealed class SessionRecorder(Db db, ILogger<SessionRecorder> log)
     /// the fastest core's and the GPU's clocks, the longest driver DPC/ISR (ms).</summary>
     public sealed record Hw(int? GpuLimit, int? Bound, double? CoreMax, double? CpuClock, double? GpuClock, double? DpcLong,
         double? Commit = null, double? CommitLimit = null, double? HardFaults = null, double? PfUsed = null,
-        double? DiskBusy = null, double? DiskLat = null, double? DiskQueue = null, double? DiskTemp = null, double? DiskRead = null);
+        double? DiskBusy = null, double? DiskLat = null, double? DiskQueue = null, double? DiskTemp = null, double? DiskRead = null, double? CpuPower = null);
 
     /// <summary>
     /// Over the games since <paramref name="fromMs"/> (one or all), in focus: who set the frame rate, the GPU's limits
@@ -266,11 +266,21 @@ public sealed class SessionRecorder(Db db, ILogger<SessionRecorder> log)
                     exec("INSERT INTO drivers VALUES ($id, $n, $c, $t, $m, $o1, $o4)",
                         [("$id", id), ("$n", d), ("$c", a.Count), ("$t", Math.Round(a.TotalMs, 1)), ("$m", Math.Round(a.MaxMs, 3)), ("$o1", a.Over1), ("$o4", a.Over4)]);
                 foreach (var p in procs)
-                    exec("INSERT INTO procs VALUES ($id, $n, $nm, $a, $f, $s)",
-                        [("$id", id), ("$n", p.Name), ("$nm", p.Normal), ("$a", p.AtStutters), ("$f", p.Flagged), ("$s", p.Stutters)]);
+                    exec("INSERT INTO procs(session_id, name, normal, at_stutters, flagged, stutters, gpu_normal, gpu_at) VALUES ($id, $n, $nm, $a, $f, $s, $gn, $ga)",
+                        [("$id", id), ("$n", p.Name), ("$nm", p.Normal), ("$a", p.AtStutters), ("$f", p.Flagged), ("$s", p.Stutters), ("$gn", p.GpuNormal), ("$ga", p.GpuAtStutters)]);
                 exec("UPDATE sessions SET composed=$c, sensor_duty=$d WHERE id=$id",
                     [("$c", _frames > 0 ? Math.Round((double)_composed / _frames, 4) : null), ("$d", sensorDuty), ("$id", id)]);
             });
+        }
+    }
+
+    /// <summary>The overlays that hooked into the game (names, comma-separated), written when it ends.</summary>
+    public void SaveOverlays(IReadOnlyCollection<string> overlays)
+    {
+        lock (_lock)
+        {
+            if (_id == 0) return;
+            db.Exec("UPDATE sessions SET overlays=$o WHERE id=$id", ("$o", string.Join(", ", overlays.Order(StringComparer.OrdinalIgnoreCase))), ("$id", _id));
         }
     }
 
@@ -301,7 +311,9 @@ public sealed class SessionRecorder(Db db, ILogger<SessionRecorder> log)
                     ("$grm", R(_gameRamMax)), ("$rm", R(_ramMax)), ("$pcl", _pclN >= 30 ? Math.Round(_pclSum / _pclN, 1) : null), ("$aw", (double)_awayS), ("$id", id));
                 db.Exec("""
                     UPDATE sessions SET gpu_hot = COALESCE((SELECT AVG(sa.gpu_temp) FROM samples sa WHERE sa.session_id = sessions.id AND sa.gpu_load >= 90 AND sa.gpu_temp IS NOT NULL), -1),
-                                        cpu_hot = COALESCE((SELECT AVG(sa.cpu_temp) FROM samples sa WHERE sa.session_id = sessions.id AND sa.gpu_load >= 90 AND sa.cpu_temp IS NOT NULL), -1)
+                                        cpu_hot = COALESCE((SELECT AVG(sa.cpu_temp) FROM samples sa WHERE sa.session_id = sessions.id AND sa.gpu_load >= 90 AND sa.cpu_temp IS NOT NULL), -1),
+                                        gpu_wh = (SELECT SUM(sa.gpu_power) / 3600.0 FROM samples sa WHERE sa.session_id = sessions.id),
+                                        cpu_wh = (SELECT SUM(sa.cpu_power) / 3600.0 FROM samples sa WHERE sa.session_id = sessions.id)
                     WHERE id = $id
                     """, ("$id", id));
                 log.LogInformation("Session {Id} saved: {Minutes:0.0} min", id, minutes);
