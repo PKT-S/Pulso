@@ -42,6 +42,8 @@ public sealed class SessionRow
     public double? AwayMinutes { get; init; }
     /// <summary>«3 min fuera del juego» (under a minute: «menos de 1 min»), or "" when it was never out of it or it is not known.</summary>
     public string AwayText => AwayMinutes is not { } a || a < 0.1 ? "" : (a < 1 ? "menos de 1 min" : Ui.Duration(a)) + " fuera del juego";
+    /// <summary>Your note on it («ratón nuevo», «con amigos»), saved by the agent; set here too when you change it.</summary>
+    public string? Note { get; set; }
     public DateTime End => Start.AddMinutes(Minutes);
     public DateTime Day => Start.Date;
     public double StuttersPerHour => Minutes > 0 ? Stutters / (Minutes / 60) : 0;
@@ -301,7 +303,7 @@ public static class History
                 Start = DateTimeOffset.FromUnixTimeMilliseconds((long)(r.N("start") ?? 0)).LocalDateTime, Minutes = r.N("minutes") ?? 0,
                 Fps = r.N("fps"), Low = r.N("low"), Low01 = r.N("low01"), GpuMax = r.N("gpuMax"), CpuMax = r.N("cpuMax"), Ping = r.N("ping"),
                 Stutters = (int)(r.N("stutters") ?? 0), Server = r.S("server"), Driver = r.S("driver"), GameRamMax = r.N("gameRamMax"), RamMax = r.N("ramMax"),
-                RamSpeed = r.N("ramSpeed") is { } rs ? (int)rs : null, GameVersion = r.S("gameVersion"), OsBuild = r.S("osBuild"), PcLatency = r.N("pcLatency"), GpuHot = r.N("gpuHot"), CpuHot = r.N("cpuHot"), NetLink = r.S("netLink"), AwayMinutes = r.N("awayMinutes"),
+                RamSpeed = r.N("ramSpeed") is { } rs ? (int)rs : null, GameVersion = r.S("gameVersion"), OsBuild = r.S("osBuild"), PcLatency = r.N("pcLatency"), GpuHot = r.N("gpuHot"), CpuHot = r.N("cpuHot"), NetLink = r.S("netLink"), AwayMinutes = r.N("awayMinutes"), Note = r.S("note"),
             });
         return list;
     }
@@ -570,6 +572,43 @@ public static class History
         catch { return null; }
     }
 
+    /// <summary>Saves your note on a session (empty: removes it); true if the agent kept it.</summary>
+    public static async Task<bool> SaveNote(SessionRow s, string text)
+    {
+        if (Synthetic.On) { s.Note = text.Trim().Length > 0 ? text.Trim() : null; Changes = FindChanges(Sessions); return true; }
+        try
+        {
+            var body = JsonSerializer.Serialize(new { text });
+            using var msg = new HttpRequestMessage(HttpMethod.Post, $"api/sessions/{s.Id}/note") { Content = new StringContent(body, System.Text.Encoding.UTF8, "application/json") };
+            msg.Headers.Add("X-Pulso", "1");
+            using var resp = await Http.SendAsync(msg);
+            if (!resp.IsSuccessStatusCode) return false;
+            using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync());
+            s.Note = doc.RootElement.S("note");
+            Changes = [.. FindChanges(Sessions), .. Changes.Where(c => c.Kind == "settings")];
+            return true;
+        }
+        catch { return false; }
+    }
+
+    /// <summary>What went wrong on the PC (Windows' event logs, read by the agent): the last N days, or one session's.
+    /// Null if the agent does not answer (or is older than this).</summary>
+    public static async Task<List<PcEvent>?> PcEvents(int days = 30, long? session = null)
+    {
+        if (Synthetic.On) return Synthetic.PcEvents(session);
+        try
+        {
+            using var resp = await Http.GetAsync($"api/pc-events?days={days}" + (session is { } id ? $"&session={id}" : ""));
+            if (!resp.IsSuccessStatusCode) return null;
+            using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync());
+            if (doc.RootElement.ValueKind != JsonValueKind.Array) return null;
+            return doc.RootElement.EnumerateArray().Select(e => new PcEvent(
+                DateTimeOffset.FromUnixTimeSeconds((long)(e.N("t") ?? 0)).LocalDateTime, e.S("kind") ?? "", e.S("detail"), e.S("exe")?.ToLowerInvariant(),
+                e.N("session") is { } sid ? (long)sid : null, e.S("driver"))).ToList();
+        }
+        catch { return null; }
+    }
+
     public static async Task<bool> SetExperiment(bool on)
     {
         try
@@ -680,6 +719,7 @@ public static class History
             "ram" => $"RAM a {To}",
             "windows" => "Windows actualizado",
             "settings" => "Ajustes cambiados",
+            "note" => To.Length > 22 ? $"«{To[..21].TrimEnd()}…»" : $"«{To}»",
             _ => "Juego actualizado",
         };
         public string Long => Kind switch
@@ -688,6 +728,7 @@ public static class History
             "ram" => $"poner la RAM a {To} MT/s",
             "windows" => $"la actualización de Windows ({To})",
             "settings" => $"cambiar los ajustes gráficos ({To})",
+            "note" => $"tu nota «{To}»",
             _ => $"la versión {To} del juego",
         };
     }
@@ -741,24 +782,49 @@ public static class History
         Track("ram", s => s.RamSpeed?.ToString(), rows);
         Track("windows", s => s.OsBuild, rows);
         foreach (var g in rows.GroupBy(s => s.Game)) Track("game", s => s.GameVersion, g, g.Key);
+        // your notes, on the day of their session, for that game
+        foreach (var s in rows) if (s.Note is { Length: > 0 } n) list.Add(new Change(s.Day, "note", s.Game, "", n));
         return list;
     }
 
     /// <summary>The changes to mark for one game (or for all of them): the PC's, and that game's own updates.</summary>
     public static List<Change> ChangesFor(string? game) => Changes.Where(c => c.Game is null || c.Game == game).ToList();
 
-    /// <summary>One game's average before and after a day (3 sessions or more on each side).</summary>
+    /// <summary>
+    /// One game's average before and after a change (3 sessions or more on each side), and whether the difference is
+    /// real: only the sessions between the change before it and the one after it count (up to 15 on each side, the
+    /// nearest), so two changes are not mixed up, and the difference gets its 95 % interval (Welch). If the interval
+    /// does not cross zero, it is real; if it does, it fits within how much the sessions vary anyway.
+    /// </summary>
     public static DriverChange? EffectSince(string game, bool low, DateTime day)
     {
+        var marks = ChangesFor(game).Where(c => c.Kind != "note").Select(c => c.Day).Distinct().ToList();
+        var prev = marks.Where(d => d < day).DefaultIfEmpty(DateTime.MinValue).Max();
+        var next = marks.Where(d => d > day).DefaultIfEmpty(DateTime.MaxValue).Min();
+        double V(SessionRow s) => (low ? s.Low : s.Fps) ?? 0;
         var rows = Sessions.Where(s => s.Game == game && (low ? s.Low : s.Fps) is not null).ToList();
-        var before = rows.Where(s => s.Start < day).ToList();
-        var after = rows.Where(s => s.Start >= day).ToList();
+        var before = rows.Where(s => s.Start >= prev && s.Start < day).OrderByDescending(s => s.Start).Take(15).Select(V).ToList();
+        var after = rows.Where(s => s.Start >= day && s.Start < next).OrderBy(s => s.Start).Take(15).Select(V).ToList();
         if (before.Count < 3 || after.Count < 3) return null;
-        double b = Math.Round(before.Average(s => (low ? s.Low : s.Fps) ?? 0)), a = Math.Round(after.Average(s => (low ? s.Low : s.Fps) ?? 0));
-        return new DriverChange(b, a, (a - b) / b);
+        double b = before.Average(), a = after.Average();
+        var ci = Stats.DiffInterval(before, after);
+        return new DriverChange(Math.Round(b), Math.Round(a), (a - b) / b)
+        {
+            Lo = ci is { } c ? c.Lo / b : null, Hi = ci is { } c2 ? c2.Hi / b : null, NBefore = before.Count, NAfter = after.Count,
+        };
     }
 
-    public sealed record DriverChange(double Before, double After, double Change);
+    /// <summary>A before/after: the averages and the change; with its 95 % interval (as a fraction of before), whether
+    /// it is <see cref="Real"/>.</summary>
+    public sealed record DriverChange(double Before, double After, double Change)
+    {
+        public double? Lo { get; init; }
+        public double? Hi { get; init; }
+        public int NBefore { get; init; }
+        public int NAfter { get; init; }
+        /// <summary>True: the interval does not cross zero; false: it fits in how much sessions vary; null: not known.</summary>
+        public bool? Real => Lo is { } l && Hi is { } h ? l > 0 || h < 0 : null;
+    }
     public static DriverChange? DriverEffect(string game, bool low)
     {
         if (DriverDay is not { } day) return null;

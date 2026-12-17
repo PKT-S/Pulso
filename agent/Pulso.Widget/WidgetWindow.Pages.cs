@@ -86,6 +86,12 @@ public sealed partial class WidgetWindow : INav, ISettingsHost
         PreviewKeyDown += (_, e) =>
         {
             if (_page == PageKind.Live) return;
+            // typing in a text box (a session's note): its keys are its own; Esc only leaves it
+            if (Keyboard.FocusedElement is System.Windows.Controls.TextBox)
+            {
+                if (e.Key == Key.Escape) { e.Handled = true; Keyboard.ClearFocus(); FocusManager.SetFocusedElement(this, this); }
+                return;
+            }
             if (e.Key == Key.Escape) { e.Handled = true; Back(); return; }
             _current?.Key(e);
         };

@@ -25,6 +25,7 @@ public sealed class SessionView : Page
     private readonly Card _replay, _diag, _events, _box, _drv, _prog, _matchCard, _clipCard;
     private List<MatchRow> _matches = [];
     private List<ClipRow> _clips = [];
+    private List<PcEvent> _pcEvents = [];
     private readonly BlackBoxChart _boxChart = new();
     private readonly Seg<int> _boxWin = new([(500, "1 s"), (2000, "4 s")], 500);
     private readonly StackPanel _boxBody = new();
@@ -140,6 +141,7 @@ public sealed class SessionView : Page
         BuildMatches();
         _clips = await History.Clips(_s.Id);
         BuildClips();
+        _pcEvents = await History.PcEvents(365, _s.Id) ?? [];
         BuildReplay();
         BuildDiagnosis();
         BuildEvents();
@@ -359,8 +361,9 @@ public sealed class SessionView : Page
     // ------------------------------------------------------------------ diagnosis
     private void BuildDiagnosis()
     {
-        var r = Diagnosis.Of(_s, _d!, History.GameAverages(_s.Game, _s.Id), _marks, _causes?.Composed, _causes?.Covers, _matches, _clips);
+        var r = Diagnosis.Of(_s, _d!, History.GameAverages(_s.Game, _s.Id), _marks, _causes?.Composed, _causes?.Covers, _matches, _clips, _pcEvents);
         var st = new StackPanel();
+        st.Children.Add(NoteBox());
         var first = true;
         foreach (var it in r.Items)
         {
@@ -409,6 +412,46 @@ public sealed class SessionView : Page
         _diag.Meta = r.Items.Count(i => i.Kind is Diagnosis.Kind.Warn or Diagnosis.Kind.Bad) is var n and > 0 ? $"{n} {Fmt.Plural(n, "aviso", "avisos")}" : "todo en orden";
         _diag.Body.Children.Clear();
         _diag.Body.Children.Add(st);
+    }
+
+    /// <summary>Your note on the session: typed here, saved on Enter or when you leave the box (empty: removed). It shows
+    /// on «Análisis»'s evolution chart, on the session's day, like the changes Pulso finds itself.</summary>
+    private FrameworkElement NoteBox()
+    {
+        var box = new TextBox
+        {
+            Text = _s.Note ?? "", MaxLength = 200, FontSize = 13, TextWrapping = TextWrapping.Wrap, AcceptsReturn = false,
+            Foreground = Palette.Brush(Palette.Text), CaretBrush = Palette.Brush(Palette.Text), SelectionBrush = Palette.Brush(Palette.Frames),
+            Background = Palette.Brush(Palette.Surface), BorderBrush = Palette.Brush(Palette.Hex("#34343d")), BorderThickness = new Thickness(1),
+            Padding = new Thickness(6, 5, 6, 5),
+        };
+        var hint = new TextBlock { Text = "Una nota tuya: «ratón nuevo», «con amigos»…", FontSize = 13, Foreground = Palette.Brush(Palette.Muted), IsHitTestVisible = false, Margin = new Thickness(9, 6, 0, 0) };
+        var status = new TextBlock { FontSize = 12, Foreground = Palette.Brush(Palette.Muted), Margin = new Thickness(0, 4, 0, 0), TextWrapping = TextWrapping.Wrap };
+        void Hint() => hint.Visibility = box.Text.Length == 0 && !box.IsKeyboardFocused ? Visibility.Visible : Visibility.Collapsed;
+        var saving = false;
+        async void Save()
+        {
+            var text = box.Text.Trim();
+            if (saving || text == (_s.Note ?? "")) return;
+            saving = true;
+            status.Text = "Guardando…";
+            var ok = await History.SaveNote(_s, text);
+            saving = false;
+            status.Text = !ok ? "No se ha podido guardar: ¿está Pulso en marcha?" : _s.Note is null ? "Nota quitada." : "Guardada: sale también en la evolución de «Análisis».";
+            status.Foreground = Palette.Brush(ok ? Palette.Muted : Palette.Warn);
+        }
+        box.TextChanged += (_, _) => Hint();
+        box.GotKeyboardFocus += (_, _) => Hint();
+        box.LostKeyboardFocus += (_, _) => { Hint(); Save(); };
+        box.KeyDown += (_, e) => { if (e.Key == System.Windows.Input.Key.Enter) { e.Handled = true; Keyboard.ClearFocus(); FocusManager.SetFocusedElement(FocusManager.GetFocusScope(box), null); Save(); } };
+        Hint();
+        var field = new Grid();
+        field.Children.Add(box);
+        field.Children.Add(hint);
+        var p = new StackPanel { Margin = new Thickness(0, 0, 0, 10) };
+        p.Children.Add(field);
+        p.Children.Add(status);
+        return p;
     }
 
     // ------------------------------------------------------------------ matches

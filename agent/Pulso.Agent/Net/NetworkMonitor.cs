@@ -57,6 +57,7 @@ public sealed partial class NetworkMonitor : BackgroundService
     /// <summary>How this PC reaches the internet: "cable", "wifi" or null (unknown).</summary>
     public string? Link { get { lock (_lock) return _link; } }
     private string? _link;
+    private Wifi.Reading? _wifi;
 
     /// <summary>What the PC was downloading and uploading in the last second, Mb/s.</summary>
     public (double? Down, double? Up) Rate { get { lock (_lock) return (_down, _up); } }
@@ -81,6 +82,7 @@ public sealed partial class NetworkMonitor : BackgroundService
             n.GatewayPing = _gatewayPing;
             n.InternetPing = _internetPing;
             n.Link = _link;
+            n.WifiSignal = _wifi?.Signal; n.WifiRssi = _wifi?.Rssi; n.WifiChannel = _wifi?.Channel;
             n.Down = _down;
             n.Up = _up;
             n.History = _history.ToArray();
@@ -151,6 +153,8 @@ public sealed partial class NetworkMonitor : BackgroundService
                 if (tick++ % 5 == 0) RefreshServer();
                 var gw = Gateway();
                 if (tick % 5 == 1) { var l = LinkKind(); lock (_lock) _link = l; }
+                // the Wi‑Fi signal every 2 s, only on Wi‑Fi
+                if (tick % 2 == 0) { var w = Link == "wifi" ? Wifi.Read() : null; lock (_lock) _wifi = w; }
                 IPAddress? server;
                 lock (_lock) server = _server;
                 var t1 = PingOnce(gw);

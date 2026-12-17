@@ -20,7 +20,7 @@ public sealed class NetIncidents
     public const int MinBad = 2, MinGood = 3, UsualWindow = 120;
     private readonly Db _db;
     private readonly ILogger<NetIncidents> _log;
-    private readonly Queue<double> _gw = new(), _inet = new(), _srv = new(), _down = new(), _up = new();
+    private readonly Queue<double> _gw = new(), _inet = new(), _srv = new(), _down = new(), _up = new(), _wifi = new();
     private Open? _open;
     private int _badRun, _goodRun;
     private long _badSince;
@@ -33,6 +33,7 @@ public sealed class NetIncidents
         public double? GwUsual, InetUsual, SrvUsual, GwPeak, InetPeak, SrvPeak;
         public int LostInet, LostSrv, Seconds;
         public double DownUsual, UpUsual, DownMax, UpMax, CpuMax;
+        public double? WifiUsual, WifiMin;
         public readonly Dictionary<string, (double Down, double Up)> Procs = new(StringComparer.OrdinalIgnoreCase);
     }
 
@@ -48,6 +49,9 @@ public sealed class NetIncidents
         // 1 on lags saved since v1.2.0, whose traffic counts each network card once. Older ones (null) counted it once
         // per filter on the card too, 4 times or more: their Mb/s are wrong, only how many times over its usual holds.
         _db.AddColumn("net_events", "line", "INTEGER");
+        // On Wi‑Fi (2026-12-17): the signal's usual (%) and its lowest during the lag.
+        _db.AddColumn("net_events", "wifi_usual", "REAL");
+        _db.AddColumn("net_events", "wifi_min", "REAL");
         try { _db.Exec("DELETE FROM net_events WHERE start < $f", ("$f", DateTimeOffset.UtcNow.AddDays(-365).ToUnixTimeSeconds())); } catch { /* next start */ }
     }
 
@@ -88,7 +92,7 @@ public sealed class NetIncidents
                 {
                     Start = _badSince, Exe = game?.Exe, Session = game is { SessionId: > 0 } ? game.SessionId : null, Server = n.Server, Link = n.Link,
                     GwUsual = Nz(gwU), InetUsual = Nz(inetU), SrvUsual = Nz(srvU),
-                    DownUsual = Median(_down) ?? 0, UpUsual = Median(_up) ?? 0,
+                    DownUsual = Median(_down) ?? 0, UpUsual = Median(_up) ?? 0, WifiUsual = n.Link == "wifi" ? Median(_wifi) : null,
                 };
         }
         else { _goodRun++; _badRun = 0; }
@@ -103,6 +107,7 @@ public sealed class NetIncidents
             if (lostSrv) o.LostSrv++;
             o.DownMax = Math.Max(o.DownMax, n.Down ?? 0); o.UpMax = Math.Max(o.UpMax, n.Up ?? 0);
             o.CpuMax = Math.Max(o.CpuMax, cpu ?? 0);
+            if (n.WifiSignal is { } ws) o.WifiMin = Math.Min(o.WifiMin ?? 100, ws);
             foreach (var (name, d, u) in traffic)
             {
                 var (pd, pu) = o.Procs.GetValueOrDefault(name);
@@ -113,7 +118,7 @@ public sealed class NetIncidents
         else
         {
             // the usual values only from calm seconds, so a long lag does not become «usual»
-            if (!bad) { Keep(_gw, gw); Keep(_inet, inet); Keep(_srv, srv); Keep(_down, n.Down); Keep(_up, n.Up); }
+            if (!bad) { Keep(_gw, gw); Keep(_inet, inet); Keep(_srv, srv); Keep(_down, n.Down); Keep(_up, n.Up); Keep(_wifi, n.WifiSignal); }
         }
     }
 
@@ -128,13 +133,13 @@ public sealed class NetIncidents
         {
             _db.Exec("""
                 INSERT INTO net_events(start, end, exe, session_id, server, link, cause, gw_usual, gw_peak, inet_usual, inet_peak, srv_usual, srv_peak,
-                  lost_inet, lost_srv, down_usual, up_usual, down_max, up_max, cpu_max, procs, line)
-                VALUES ($s, $e, $x, $sid, $srv, $l, $c, $gu, $gp, $iu, $ip, $su, $sp, $li, $ls, $du, $uu, $dm, $um, $cpu, $pr, 1)
+                  lost_inet, lost_srv, down_usual, up_usual, down_max, up_max, cpu_max, procs, line, wifi_usual, wifi_min)
+                VALUES ($s, $e, $x, $sid, $srv, $l, $c, $gu, $gp, $iu, $ip, $su, $sp, $li, $ls, $du, $uu, $dm, $um, $cpu, $pr, 1, $wu, $wm)
                 """,
                 ("$s", o.Start), ("$e", end), ("$x", o.Exe), ("$sid", o.Session), ("$srv", o.Server), ("$l", o.Link), ("$c", cause),
                 ("$gu", R(o.GwUsual)), ("$gp", R(o.GwPeak)), ("$iu", R(o.InetUsual)), ("$ip", R(o.InetPeak)), ("$su", R(o.SrvUsual)), ("$sp", R(o.SrvPeak)),
                 ("$li", o.LostInet), ("$ls", o.LostSrv), ("$du", R(o.DownUsual)), ("$uu", R(o.UpUsual)), ("$dm", R(o.DownMax)), ("$um", R(o.UpMax)),
-                ("$cpu", R(o.CpuMax)), ("$pr", JsonSerializer.Serialize(procs)));
+                ("$cpu", R(o.CpuMax)), ("$pr", JsonSerializer.Serialize(procs)), ("$wu", R(o.WifiUsual)), ("$wm", R(o.WifiMin)));
             _log.LogInformation("Network lag {Cause}: {Secs} s", cause, end - o.Start);
         }
         catch (Exception e) { _log.LogDebug(e, "net event not saved"); }
@@ -164,7 +169,7 @@ public sealed class NetIncidents
     /// <summary>The lags from <paramref name="from"/> (unix s), newest first, optionally of one game only.</summary>
     public List<NetEventDto> Since(long from, string? exe, int limit = 500) => _db.Query("""
         SELECT id, start, end, exe, session_id, server, link, cause, gw_usual, gw_peak, inet_usual, inet_peak, srv_usual, srv_peak,
-               lost_inet, lost_srv, down_usual, up_usual, down_max, up_max, cpu_max, procs, line
+               lost_inet, lost_srv, down_usual, up_usual, down_max, up_max, cpu_max, procs, line, wifi_usual, wifi_min
         FROM net_events WHERE start >= $f AND ($x IS NULL OR lower(exe) = $x) ORDER BY start DESC LIMIT $n
         """, r => new NetEventDto
     {
@@ -174,7 +179,7 @@ public sealed class NetIncidents
         LostInet = r.IsDBNull(14) ? 0 : r.GetInt32(14), LostSrv = r.IsDBNull(15) ? 0 : r.GetInt32(15),
         DownUsual = Db.D(r, 16), UpUsual = Db.D(r, 17), DownMax = Db.D(r, 18), UpMax = Db.D(r, 19), CpuMax = Db.D(r, 20),
         Procs = r.IsDBNull(21) ? [] : JsonSerializer.Deserialize<List<NetProc>>(r.GetString(21), JsonOpts) ?? [],
-        OldTraffic = r.IsDBNull(22),
+        OldTraffic = r.IsDBNull(22), WifiUsual = Db.D(r, 23), WifiMin = Db.D(r, 24),
     }, ("$f", from), ("$x", exe?.ToLowerInvariant()), ("$n", limit));
 
     private static readonly JsonSerializerOptions JsonOpts = new() { PropertyNameCaseInsensitive = true };
@@ -208,4 +213,7 @@ public sealed class NetEventDto
     public List<NetProc> Procs { get; set; } = [];
     /// <summary>Saved before v1.2.0: its Mb/s were counted several times over (see the «line» column).</summary>
     public bool OldTraffic { get; set; }
+    /// <summary>On Wi‑Fi: the signal's usual and its lowest during the lag (%).</summary>
+    public double? WifiUsual { get; set; }
+    public double? WifiMin { get; set; }
 }

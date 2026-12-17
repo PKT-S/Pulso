@@ -84,6 +84,8 @@ public sealed class Db : IDisposable
         // The whole PC's hard faults a second (2026-12-11). hard_faults, no longer written, held the pages read from disk
         // instead, some 16 per fault when a program reads files in order: never add the two together.
         AddColumn("samples", "faults", "REAL");
+        // Your own note on a session («ratón nuevo», «con amigos») (2026-12-17), written from the widget.
+        AddColumn("sessions", "note", "TEXT");
         Exec("""
             UPDATE sessions SET gpu_hot = COALESCE((SELECT AVG(sa.gpu_temp) FROM samples sa WHERE sa.session_id = sessions.id AND sa.gpu_load >= 90 AND sa.gpu_temp IS NOT NULL), -1),
                                 cpu_hot = COALESCE((SELECT AVG(sa.cpu_temp) FROM samples sa WHERE sa.session_id = sessions.id AND sa.gpu_load >= 90 AND sa.cpu_temp IS NOT NULL), -1)

@@ -560,6 +560,60 @@ Test("Solo los errores de medir, colocar o dibujar dejan el widget abierto", () 
     True(!Crash.InLayout(Thrown(() => new ArgumentException("ajustes"))), "un ArgumentException fuera de la maquetación lo cierra");
 });
 
+// ---------------------------------------------------------------- v1.3.0: your PC, stability, before/after, notes, Wi-Fi
+Test("Estabilidad: qué evento de Windows es qué", () =>
+{
+    Eq(("gpu_reset", (string?)"nvlddmkm", (string?)null), PcEvents.Classify("Display", 4101, ["nvlddmkm", ""]), "reinicio del driver");
+    Eq("gpu_error", PcEvents.Classify("nvlddmkm", 13, [])?.Kind, "error Xid de NVIDIA");
+    Eq("error corregido en la CPU", PcEvents.Classify("Microsoft-Windows-WHEA-Logger", 19, [])?.Detail, "WHEA corregido");
+    Eq("power_loss", PcEvents.Classify("Microsoft-Windows-Kernel-Power", 41, [])?.Kind, "apagado sin cerrar Windows");
+    Eq(("game_crash", (string?)null, (string?)"deadlock.exe"), PcEvents.Classify("Application Error", 1000, ["Deadlock.exe", "1.0"]), "cierre con error, en minúsculas");
+    Eq("game_hang", PcEvents.Classify("Application Hang", 1002, ["cs2.exe"])?.Kind, "no responde");
+    True(PcEvents.Classify("Application Error", 1000, ["not a program"]) is null, "sin .exe, fuera");
+    True(PcEvents.Classify("Display", 9999, []) is null, "otro evento de Display, fuera");
+});
+
+Test("Nota de una sesión: una línea, 200 caracteres", () =>
+{
+    Eq("ratón nuevo", SessionNote.Clean("  ratón   nuevo \r\n"), "espacios y saltos");
+    Eq<string?>(null, SessionNote.Clean("   "), "vacía: se quita");
+    Eq(200, SessionNote.Clean(new string('a', 500))!.Length, "recortada");
+    Eq("a b", SessionNote.Clean("a\u0000b"), "sin caracteres de control");
+});
+
+Test("¿Mejoró de verdad? El intervalo del 95 %", () =>
+{
+    Near(2.306, Stats.T975(8), 0.01, "t con 8 grados");
+    Near(2.776, Stats.T975(4), 0.03, "t con 4 grados");
+    var ci = Stats.DiffInterval([80, 82, 84, 86, 88], [90, 92, 94, 96, 98])!.Value;
+    Near(5.39, ci.Lo, 0.05, "límite bajo"); Near(14.61, ci.Hi, 0.05, "límite alto");
+    var noise = Stats.DiffInterval([70, 95, 80, 100, 75], [78, 99, 84, 92, 81])!.Value;
+    True(noise.Lo < 0 && noise.Hi > 0, "con mucha variación, +3 FPS no es real");
+});
+
+Test("Revisión del PC: la conexión de la gráfica", () =>
+{
+    using var x8 = System.Text.Json.JsonDocument.Parse("""{"width":8,"maxWidth":16,"gen":4,"maxGen":4,"gpuMaxGen":4,"bar1Mb":256,"vramMb":16376}""");
+    var items = PcCheck.GpuItems(x8.RootElement);
+    True(items.Any(i => i.Status == "warn" && i.Title.Contains("x8 de x16")), "x8 de x16");
+    True(items.Any(i => i.Status == "info" && i.Title.Contains("Resizable BAR desactivado")), "sin Resizable BAR");
+    using var ok = System.Text.Json.JsonDocument.Parse("""{"width":16,"maxWidth":16,"gen":1,"maxGen":3,"gpuMaxGen":4,"bar1Mb":16384,"vramMb":16376}""");
+    items = PcCheck.GpuItems(ok.RootElement);
+    True(items.Any(i => i.Status == "warn" && i.Title.Contains("PCIe 3.0 de 4.0")), "la ranura limita a 3.0");
+    True(items.Any(i => i.Status == "ok" && i.Title.Contains("Resizable BAR activado")), "con Resizable BAR");
+    True(PcCheck.DualCcdX3D("AMD Ryzen 9 7950X3D 16-Core Processor") && PcCheck.DualCcdX3D("Ryzen 9 9900X3D"), "X3D de dos CCD");
+    True(!PcCheck.DualCcdX3D("AMD Ryzen 7 7800X3D 8-Core Processor") && !PcCheck.DualCcdX3D(null), "X3D de un CCD");
+});
+
+Test("Wi-Fi: la señal en los tirones de red", () =>
+{
+    _ = Pulso.Agent.Net.Wifi.Read(); // sin Wi‑Fi: null, sin fallar
+    var lag = new NetLag { Cause = "local", Link = "wifi", GwUsual = 3, GwPeak = 80, WifiUsual = 82, WifiMin = 31 };
+    True(lag.Explain().Contains("bajó al 31 %"), lag.Explain());
+    var steady = new NetLag { Cause = "local", Link = "wifi", GwUsual = 3, GwPeak = 80, WifiUsual = 80, WifiMin = 76 };
+    True(steady.Explain().Contains("interferencias"), steady.Explain());
+});
+
 Console.WriteLine($"{passed} bien, {failed} {(failed == 1 ? "fallo" : "fallos")}");
 return failed;
 

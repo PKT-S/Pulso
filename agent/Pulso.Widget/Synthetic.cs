@@ -132,6 +132,24 @@ public static class Synthetic
     public static List<History.Change> SettingsChanges() =>
         [new(History.Today.AddDays(-5), "settings", "deadlock.exe", "", History.SettingsText([("sg.ShadowQuality", "3", "1"), ("setting.r_citadel_ssao_quality", "3", "2")]))];
 
+    /// <summary>A month of things going wrong: two driver resets on the newest driver (one ending a session), a few
+    /// corrected hardware errors, one unexpected power-off.</summary>
+    public static List<PcEvent> PcEvents(long? session)
+    {
+        var rows = History.Sessions.OrderByDescending(s => s.Start).ToList();
+        if (rows.Count < 3) return [];
+        var a = rows[0]; var b = rows[2];
+        var list = new List<PcEvent>
+        {
+            new(a.End.AddSeconds(-20), "gpu_reset", "nvlddmkm", null, a.Id, a.Driver),
+            new(b.Start.AddMinutes(14), "gpu_reset", "nvlddmkm", null, b.Id, b.Driver),
+            new(History.Today.AddDays(-6).AddHours(22), "whea", "error corregido en la CPU", null, null, a.Driver),
+            new(History.Today.AddDays(-6).AddHours(23), "whea", "error corregido en la CPU", null, null, a.Driver),
+            new(History.Today.AddDays(-12).AddHours(1), "power_loss", null, null, null, b.Driver),
+        };
+        return list.Where(e => session is null || e.Session == session).OrderByDescending(e => e.When).ToList();
+    }
+
     public static List<ClipRow> Clips(SessionRow s)
     {
         var total = s.Minutes * 60;

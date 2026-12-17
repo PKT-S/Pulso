@@ -191,7 +191,20 @@ se queda ese trozo de pantalla como la barra de tareas: las ventanas maximizadas
   el aviso *El servidor va a tirones* y la sesión lo marca en su gráfica de ping. Si suben los dos, es tu conexión
   (aviso *Tu conexión va lenta*). El servidor solo aparece con un juego abierto; si no responde al ping, lo dice y
   enseña solo internet. Los dos avisos se activan o quitan en *Ajustes*. Las sesiones grabadas antes de esta versión
-  tienen una sola línea de ping.
+  tienen una sola línea de ping. Por Wi‑Fi, la tarjeta enseña también la señal y el canal, y cada lag dice si la señal
+  bajó en ese momento.
+- **Revisión del PC** (en *Análisis*): la frecuencia de cada pantalla, cómo va conectada la gráfica (PCIe x16 o x8, y
+  su generación), Resizable BAR, el plan de energía, el Modo juego, la programación de GPU acelerada por hardware y la
+  integridad de memoria. Solo lo lee: no cambia nada, y cada punto dice dónde se cambia.
+- **Estabilidad**: lee del registro de eventos de Windows los reinicios del driver de la gráfica, los errores de
+  hardware (WHEA), los apagados sin cerrar Windows y los cierres o cuelgues de tus juegos. Salen en *Análisis* y, si
+  pasaron jugando, como primer aviso del diagnóstico de esa sesión.
+- **¿Mejoró de verdad?**: tras un driver o un parche, la evolución de *Análisis* dice si el cambio en el 1% low es real
+  o cabe en lo que varían tus sesiones de por sí (intervalo del 95 % con las sesiones de antes y de después).
+- **Shaders**: si los tirones sin otra causa se juntan en los primeros minutos de cada partida, el diagnóstico lo
+  dice, y si es la primera sesión tras un driver o un parche.
+- **Notas**: cada sesión tiene una casilla para escribir una nota («ratón nuevo», «con amigos»), que sale también en
+  la evolución de *Análisis*.
 
 ## Seguridad
 

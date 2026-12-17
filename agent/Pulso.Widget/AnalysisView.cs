@@ -45,6 +45,11 @@ public sealed class AnalysisView : Page
     private readonly Card _boundCard, _gpuLimCard, _cpuLimCard, _procCard;
     // «Memoria» and «Disco»: how often each was at its limit, and how they are (paging file; space, health)
     private readonly Card _memLimCard, _memCard, _diskLimCard, _diskCard;
+    // «Tu PC»: the settings that cost performance, and what went wrong (Windows' event logs)
+    private readonly Card _checkCard, _stabCard;
+    private int _pcGen;
+    private string? _cpuName, _gpuName;
+    private List<CheckItem>? _checks;
     private int _hwGen;
     private int _netGen;
     private readonly Btn _expBtn;
@@ -116,6 +121,8 @@ public sealed class AnalysisView : Page
         _diskLimCard = NewCard(Palette.Disk, "Límites del disco");
         _diskCard = NewCard(Palette.Disk, "Tu disco");
         _expCard = NewCard(Palette.Warn, "Prueba de tirones");
+        _checkCard = NewCard(Palette.Pos, "Revisión del PC");
+        _stabCard = NewCard(Palette.Neg, "Estabilidad");
         _expBtn = new Btn("Empezar la prueba", ToggleExperiment, height: 28);
         _expCard.MetaElement(_expBtn);
 
@@ -160,6 +167,11 @@ public sealed class AnalysisView : Page
     /// <summary>The live feed (only while this page is shown): the session in progress.</summary>
     public void Live(Snapshot? s)
     {
+        if (s is not null && _cpuName is null && s.Raw.ValueKind == System.Text.Json.JsonValueKind.Object)
+        {
+            _cpuName = s.Raw.O("cpu").S("name");
+            _gpuName = s.Raw.O("gpu").S("name");
+        }
         var was = _live.On;
         var ended = _live.Update(s);
         if (was != _live.On) Arrange();
@@ -215,12 +227,13 @@ public sealed class AnalysisView : Page
         g.Add((_cpuLimCard, half)); g.Add((_procCard, half));
         g.Add((_memLimCard, half)); g.Add((_memCard, half));
         g.Add((_diskLimCard, half)); g.Add((_diskCard, half));
+        g.Add((_checkCard, half)); g.Add((_stabCard, half));
         g.Add((_sesCard, 12));
         var cards = Columns(12, 24, g);
         cards.Margin = new Thickness(-12, 12, -12, 0);
         Body.Children.Add(cards);
         Detach(_foot); Body.Children.Add(_foot);
-        EnterOnce(_filter, _kTime, _kCount, _kAvg, _kStreak, _gameCard, _trendCard, _daysCard, _heatCard, _causeCard, _expCard, _netCauseCard, _netListCard, _boundCard, _gpuLimCard, _cpuLimCard, _procCard, _memLimCard, _memCard, _diskLimCard, _diskCard, _sesCard);
+        EnterOnce(_filter, _kTime, _kCount, _kAvg, _kStreak, _gameCard, _trendCard, _daysCard, _heatCard, _causeCard, _expCard, _netCauseCard, _netListCard, _boundCard, _gpuLimCard, _cpuLimCard, _procCard, _memLimCard, _memCard, _diskLimCard, _diskCard, _checkCard, _stabCard, _sesCard);
     }
 
     private void Refresh(bool animate)
@@ -280,7 +293,73 @@ public sealed class AnalysisView : Page
         StutterCards();
         NetCards();
         HwCards();
+        PcCards();
         Sessions(animate);
+    }
+
+    // ------------------------------------------------------------------ your PC: the review and its stability
+    /// <summary>A finding as a row: a dot in its colour, what it is, and a line or two on it.</summary>
+    private static FrameworkElement PcRow(Color tone, string title, string text, bool rule)
+    {
+        var row = new Grid { Margin = new Thickness(0, rule ? 0 : 2, 0, 0) };
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(18) });
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        if (rule) { var r = Ui.Rule(); Grid.SetColumnSpan(r, 2); row.Children.Add(r); }
+        var dot = new Ellipse { Width = 8, Height = 8, Fill = Palette.Brush(tone), VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, rule ? 15 : 7, 0, 0) };
+        row.Children.Add(dot);
+        var txt = new StackPanel { Margin = new Thickness(0, rule ? 9 : 1, 0, 9) };
+        Grid.SetColumn(txt, 1);
+        txt.Children.Add(Ui.Text(13.5, Palette.Text, Palette.SansSemi, title));
+        var t = Label(text, 12.5);
+        t.TextWrapping = TextWrapping.Wrap; t.LineHeight = 18; t.Margin = new Thickness(0, 2, 0, 0);
+        txt.Children.Add(t);
+        row.Children.Add(txt);
+        return row;
+    }
+
+    /// <summary>Both «Tu PC» cards: the review (read once per run: it does not change between pages) and what went
+    /// wrong in the period, drawn when their answers arrive.</summary>
+    private async void PcCards()
+    {
+        var gen = ++_pcGen;
+        // the review wants the CPU's and GPU's names (from the live feed): a moment for the first snapshot
+        for (var i = 0; i < 10 && _checks is null && _cpuName is null && !Program.Demo; i++) await Task.Delay(300);
+        _checks ??= await PcCheck.Run(_cpuName, _gpuName);
+        var events = await History.PcEvents(_days);
+        if (gen != _pcGen) return;
+
+        var rows = new StackPanel();
+        var k = 0;
+        foreach (var c in _checks)
+            rows.Children.Add(PcRow(c.Status switch { "warn" => Palette.Warn, "info" => Palette.Frames, _ => Palette.Pos }, c.Title, c.Text, k++ > 0));
+        var warn = _checks.Count(c => c.Status == "warn");
+        _checkCard.Meta = _checks.Count == 0 ? "" : warn > 0 ? $"{warn} para cambiar" : "todo en orden";
+        CardBody(_checkCard, rows, _checks.Count == 0 ? "No se ha podido leer la configuración." : "Pulso solo lo lee: no cambia nada. Cada punto dice dónde se cambia.");
+
+        var srows = new StackPanel();
+        var list = (events ?? []).Where(e => _game is null || e.Exe is null || e.Exe == _game).ToList();
+        k = 0;
+        foreach (var kind in PcEvent.Kinds)
+        {
+            var of = list.Where(e => e.Kind == kind).ToList();
+            if (of.Count == 0) continue;
+            var parts = new List<string> { $"{of.Count} {Fmt.Plural(of.Count, "vez", "veces")}, la última {Updates.Ago(of[0].When)} ({Fmt.Clock(of[0].When)})." };
+            var inGame = of.Where(e => e.Session is not null).ToList();
+            if (inGame.Count > 0)
+            {
+                var games = inGame.Select(e => History.ById(e.Session!.Value)).Where(s => s is not null).Select(s => History.Game(s!.Game).Name).Distinct().ToList();
+                parts.Add(inGame.Count == of.Count ? $"Todas jugando ({string.Join(", ", games)})." : $"{inGame.Count} jugando ({string.Join(", ", games)}).");
+            }
+            var drivers = of.Where(e => e.Driver is not null).Select(e => e.Driver!).Distinct().ToList();
+            if (of.Count >= 2 && drivers.Count == 1 && kind is "gpu_reset" or "gpu_error" or "game_crash") parts.Add($"Todas con el driver {drivers[0]}.");
+            if (of.Select(e => e.Detail).Where(d => d is not null && kind == "whea").Distinct().ToList() is { Count: > 0 } kinds) parts.Add(Diagnosis.Low(string.Join(", ", kinds!)) + ".");
+            parts.Add(PcEvent.Meaning(kind));
+            srows.Children.Add(PcRow(PcEvent.Tone(kind), PcEvent.Name(kind), string.Join(" ", parts), k++ > 0));
+        }
+        if (events is not null && srows.Children.Count == 0)
+            srows.Children.Add(PcRow(Palette.Pos, "Sin cuelgues ni errores", $"Ni reinicios del driver de la gráfica, ni errores de hardware, ni apagados inesperados en {_days} días.", false));
+        _stabCard.Meta = list.Count > 0 ? $"{list.Count} en {_days} días" : "";
+        CardBody(_stabCard, srows, events is null ? "Sin conexión con el agente de Pulso." : "Del registro de eventos de Windows: los reinicios del driver de la gráfica, los errores de hardware (WHEA), los apagados sin cerrar Windows y los cierres de tus juegos.");
     }
 
     // ------------------------------------------------------------------ export
@@ -435,7 +514,9 @@ public sealed class AnalysisView : Page
         // the other programs in those games
         var procs = (h?.Procs ?? []).Select(p => (p.Name, p.Normal, 0.0,
             $"En los tirones, `{Palette.Num(p.AtStutters, 1)} %` · señalado en `{p.Flagged}` · en {p.Sessions} {Fmt.Plural(p.Sessions, "partida", "partidas")}")).ToList();
-        var flagged = (h?.Procs ?? []).Where(p => p.Flagged > 0).MaxBy(p => p.Flagged);
+        // (a list of tuples: MaxBy would throw on an empty one, not give null; that closed the widget when no program was flagged)
+        var hits = (h?.Procs ?? []).Where(p => p.Flagged > 0).ToList();
+        var flagged = hits.Count > 0 ? hits.MaxBy(p => p.Flagged) : default((string Name, double Normal, double AtStutters, int Flagged, int Sessions)?);
         _procCard.Meta = procs.Count > 0 ? "% de toda la CPU" : "";
         CardBody(_procCard, HwParts.ProcRows(procs, 5, "Sin programas medidos en este periodo."),
             h is null ? "" : Join("Lo que usan de media mientras juegas, sin contar el juego.",
@@ -831,7 +912,7 @@ public sealed class AnalysisView : Page
         var low = _metric != Metric.Fps;
         // the latest change with enough sessions on both sides to tell its effect
         var change = _game is { } gc && _metric is Metric.Low or Metric.Fps
-            ? History.ChangesFor(gc).OrderByDescending(c => c.Day).Select(c => (c, e: History.EffectSince(gc, low, c.Day))).FirstOrDefault(x => x.e is not null)
+            ? History.ChangesFor(gc).Where(c => c.Kind != "note").OrderByDescending(c => c.Day).Select(c => (c, e: History.EffectSince(gc, low, c.Day))).FirstOrDefault(x => x.e is not null)
             : default;
         if (change.e is { } e)
         {
@@ -839,8 +920,16 @@ public sealed class AnalysisView : Page
             _trendNote.Inlines.Add(new System.Windows.Documents.Run($"{Ui.Signed(e.Change * 100, 1)} %")
             {
                 FontFamily = Palette.Mono,
-                Foreground = Palette.Brush(e.Change > 0.005 ? Palette.Pos : e.Change < -0.005 ? Palette.Neg : Palette.Muted),
+                Foreground = Palette.Brush(e.Real == true ? (e.Change > 0 ? Palette.Pos : Palette.Neg) : Palette.Muted),
             });
+            // is it real, or within how much sessions vary anyway?
+            if (e.Lo is { } lo && e.Hi is { } hi)
+            {
+                var range = $"entre {Ui.Signed(lo * 100, 0)} y {Ui.Signed(hi * 100, 0)} %";
+                _trendNote.Inlines.Add(new System.Windows.Documents.Run(e.Real == true
+                    ? $" · un cambio real ({range}, con {e.NBefore} y {e.NAfter} sesiones)."
+                    : $" · cabe en lo que varían tus sesiones ({range}): con más partidas se sabrá si es real."));
+            }
         }
         else _trendNote.Text = _metric switch
         {

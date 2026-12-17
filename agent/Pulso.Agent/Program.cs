@@ -60,12 +60,14 @@ builder.Services.AddSingleton<DpcMonitor>();
 builder.Services.AddSingleton<Experiment>();
 builder.Services.AddSingleton<LiveHistory>();
 builder.Services.AddSingleton<NetIncidents>();
+builder.Services.AddSingleton<PcEvents>();
 builder.Services.AddSingleton<ProcessLog>();
 builder.Services.AddSingleton<LiveService>();
 builder.Services.AddSingleton<Updater>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<LiveService>());
 
 var app = builder.Build();
+app.Services.GetRequiredService<PcEvents>(); // reads Windows' event logs from the start, not on the first request
 var json = new JsonSerializerOptions(JsonSerializerDefaults.Web);
 var liveClients = 0;
 
@@ -102,7 +104,7 @@ app.MapPost("/api/update", (Updater u) => u.Start());
 
 app.MapGet("/api/sessions", (Db db) => db.Query("""
     SELECT s.id, s.exe, COALESCE(g.name, s.game), s.start_ms, s.end_ms, s.fps, s.low1, s.low01, s.gpu_max, s.cpu_max, s.ping_avg, s.stutters,
-           s.server, s.driver, s.game_ram_max, s.ram_max, g.icon IS NOT NULL, s.ram_speed, s.game_version, s.os_build, s.pc_latency, s.gpu_hot, s.cpu_hot, s.net_link, s.away_s
+           s.server, s.driver, s.game_ram_max, s.ram_max, g.icon IS NOT NULL, s.ram_speed, s.game_version, s.os_build, s.pc_latency, s.gpu_hot, s.cpu_hot, s.net_link, s.away_s, s.note
     FROM sessions s LEFT JOIN games g ON g.exe = lower(s.exe) WHERE s.end_ms IS NOT NULL ORDER BY s.start_ms
     """, r => new SessionSummary
 {
@@ -113,7 +115,32 @@ app.MapGet("/api/sessions", (Db db) => db.Query("""
     GameRamMax = Db.D(r, 14), RamMax = Db.D(r, 15), Icon = r.GetBoolean(16),
     RamSpeed = r.IsDBNull(17) ? null : r.GetInt32(17), GameVersion = r.IsDBNull(18) ? null : r.GetString(18), OsBuild = r.IsDBNull(19) ? null : r.GetString(19), PcLatency = Db.D(r, 20), GpuHot = Db.D(r, 21) is double gh && gh > 0 ? Math.Round(gh, 1) : null, CpuHot = Db.D(r, 22) is double ch && ch > 0 ? Math.Round(ch, 1) : null,
     NetLink = r.IsDBNull(23) ? null : r.GetString(23), AwayMinutes = Db.D(r, 24) is double aw ? Math.Round(aw / 60.0, 1) : null,
+    Note = r.IsDBNull(25) ? null : r.GetString(25),
 }));
+
+// Your note on a session: up to 200 characters of plain text, or empty to remove it. The custom header cannot be sent
+// by a website without a CORS preflight, which this agent never answers.
+app.MapPost("/api/sessions/{id:long}/note", async (long id, HttpContext ctx, Db db) =>
+{
+    if (ctx.Request.Headers["X-Pulso"] != "1") return Results.StatusCode(StatusCodes.Status403Forbidden);
+    if (ctx.Request.ContentLength is null or > 2048) return Results.BadRequest();
+    try
+    {
+        using var doc = await JsonDocument.ParseAsync(ctx.Request.Body);
+        if (!doc.RootElement.TryGetProperty("text", out var t) || t.ValueKind != JsonValueKind.String) return Results.BadRequest();
+        var text = SessionNote.Clean(t.GetString());
+        db.Exec("UPDATE sessions SET note = $n WHERE id = $id", ("$n", text), ("$id", id));
+        return Results.Ok(new { note = text });
+    }
+    catch (JsonException) { return Results.BadRequest(); }
+});
+
+// What went wrong on the PC (Windows' event logs, PcEvents): the last N days, or one session's.
+app.MapGet("/api/pc-events", (int? days, long? session, PcEvents ev) =>
+    Results.Ok(ev.Since(DateTimeOffset.UtcNow.AddDays(-Math.Clamp(days ?? 30, 1, 365)).ToUnixTimeSeconds(), session)));
+
+// How the graphics card is connected, for «Revisión del PC» (the rest of the review the widget reads itself).
+app.MapGet("/api/pc-check", (HardwareMonitor hw) => Results.Ok(new { gpu = hw.GpuBus() }));
 
 // A game's icon, as read from its exe when it was recorded (PNG, a one-image .ico or Steam's JPEG). Only bytes from the
 // games table are ever sent, under the type stored with them; the agent never decodes them.

@@ -244,6 +244,10 @@ public sealed class NetInfo
     public int ServerLags { get; set; }
     /// <summary>"cable", "wifi" or null.</summary>
     public string? Link { get; set; }
+    /// <summary>On Wi‑Fi: the signal as Windows shows it (0–100 %), its RSSI (dBm) and channel (<see cref="Net.Wifi"/>).</summary>
+    public int? WifiSignal { get; set; }
+    public int? WifiRssi { get; set; }
+    public int? WifiChannel { get; set; }
     public double? Down { get; set; }
     public double? Up { get; set; }
     public double?[] History { get; set; } = [];
@@ -309,6 +313,8 @@ public sealed class SessionSummary
     public string? NetLink { get; set; }
     /// <summary>Minutes out of the game (alt-tab, the Start menu, another window in front); null on sessions recorded before it was kept.</summary>
     public double? AwayMinutes { get; set; }
+    /// <summary>Your note on it, if you wrote one.</summary>
+    public string? Note { get; set; }
 }
 
 public sealed class SessionSeriesDto

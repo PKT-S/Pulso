@@ -19,6 +19,9 @@ public sealed partial class HardwareMonitor : IDisposable
     /// without the fan headers instead of stopping.</summary>
     private bool _boardOff;
     private readonly Nvml _nvml = new();
+
+    /// <summary>How the NVIDIA card is connected (PCIe, Resizable BAR), or null without NVML.</summary>
+    public Nvml.GpuBus? GpuBus() => _nvml.Bus();
     private readonly object _lock = new();
 
     public static bool IsElevated { get; } = new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(WindowsBuiltInRole.Administrator);
@@ -94,9 +97,14 @@ public sealed partial class HardwareMonitor : IDisposable
             var gpu = new GpuInfo();
             var cpu = new CpuInfo();
             var ram = new RamInfo();
-            IHardware? bestGpu = null;
+            // Only the GPU Pulso shows is read: the discrete NVIDIA card over an integrated one. Reading the others is not
+            // only wasted, it can kill the agent: on 2026-12-17 LibreHardwareMonitor's AMD reader crashed with an
+            // AccessViolationException on a 7950X3D's integrated Radeon, which .NET cannot catch.
+            var gpus = _computer.Hardware.Where(h => h.HardwareType is HardwareType.GpuNvidia or HardwareType.GpuAmd or HardwareType.GpuIntel).ToList();
+            var bestGpu = gpus.FirstOrDefault(h => h.HardwareType == HardwareType.GpuNvidia) ?? gpus.FirstOrDefault();
             foreach (var hw in _computer.Hardware)
             {
+                if (gpus.Contains(hw) && hw != bestGpu) continue;
                 if (hw.HardwareType == HardwareType.Motherboard)
                 {
                     if (_boardOff) continue;
@@ -114,12 +122,6 @@ public sealed partial class HardwareMonitor : IDisposable
                 {
                     case HardwareType.Cpu: ReadCpu(hw, cpu); break;
                     case HardwareType.Memory when !hw.Name.Contains("Virtual", StringComparison.OrdinalIgnoreCase): ReadMemory(hw, ram); break;
-                    case HardwareType.GpuNvidia:
-                    case HardwareType.GpuAmd:
-                    case HardwareType.GpuIntel:
-                        // Prefer the discrete NVIDIA card over an integrated GPU.
-                        if (bestGpu is null || hw.HardwareType == HardwareType.GpuNvidia && bestGpu.HardwareType != HardwareType.GpuNvidia) bestGpu = hw;
-                        break;
                 }
             }
             if (bestGpu is not null) ReadGpu(bestGpu, gpu);
