@@ -28,6 +28,8 @@ public sealed partial class LiveService : BackgroundService
     private readonly DpcMonitor _dpc;
     private readonly Experiment _exp;
     private readonly CoreParking _parking = new();
+    private readonly GpuEngines _gpuEngines = new();
+    private readonly Games.Overlays _hooks;
     private readonly ILogger<LiveService> _log;
 
     private readonly GameCatalog _games;
@@ -62,6 +64,7 @@ public sealed partial class LiveService : BackgroundService
         _hub.TrackedFrame += _rec.Frame;
         _hub.Stutter += OnStutter;
         _hub.ModeChanged += OnModeChanged;
+        _hooks = new Games.Overlays(log);
     }
 
     public LiveSnapshot Current => Volatile.Read(ref _current);
@@ -69,6 +72,7 @@ public sealed partial class LiveService : BackgroundService
     protected override async Task ExecuteAsync(CancellationToken ct)
     {
         try { _rec.RecoverOpenSessions(); } catch (Exception e) { _log.LogWarning(e, "recovery failed"); }
+        _hooks.Start();
         using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(100));
         var tick = 0;
         while (!ct.IsCancellationRequested)
@@ -89,6 +93,8 @@ public sealed partial class LiveService : BackgroundService
         }
         EndSession();
         _history.Flush();
+        _hooks.Dispose();
+        _gpuEngines.Dispose();
         _exp.Dispose();
         _dpc.Stop();
     }
@@ -102,6 +108,7 @@ public sealed partial class LiveService : BackgroundService
             var secs = (System.Diagnostics.Stopwatch.GetTimestamp() - _rec.StartQpc) / (double)System.Diagnostics.Stopwatch.Frequency;
             double? duty = secs > 0 ? Math.Round(AgentActivity.Spent(AgentActivity.Sensors) / (double)System.Diagnostics.Stopwatch.Frequency / secs, 4) : null;
             try { _rec.SaveCauses(_dpc.Totals(), _procs.Stats(), duty); } catch (Exception e) { _log.LogWarning(e, "causes not saved"); }
+            try { if (_hooks.For(_gamePid) is { } hooked) _rec.SaveOverlays(hooked); } catch (Exception e) { _log.LogDebug(e, "overlays not saved"); }
         }
         _rec.End();
         _exp.Tick(false);
@@ -117,6 +124,9 @@ public sealed partial class LiveService : BackgroundService
             using (AgentActivity.Time(AgentActivity.Sensors)) _reading = _hw.Read();
         if (_reading is { } rd) FillCcds(rd.Cpu);
         _self = _procs.Self();
+        // the other programs' share of the graphics card, while a game runs
+        if (_hub.TrackedPid != 0)
+            using (AgentActivity.Time(AgentActivity.Scan)) _procs.Gpu(_gpuEngines.Read(), _hub.TrackedPid);
         Detect();
         try { _mem.Sample(_hub.TrackedPid, _reading?.Ram.Used); } catch (Exception e) { _log.LogDebug(e, "memory sample failed"); }
         // every metric of the live view, once a second, for the detail pages' periods (1 min to 24 h), with the longest
@@ -150,7 +160,7 @@ public sealed partial class LiveService : BackgroundService
                 new SessionRecorder.Hw(HwLimits.GpuLimit(r?.Gpu.Limit), HwLimits.Bound(s?.Fps, s?.Frametime, s?.GpuBusy, r?.Gpu.Load),
                     r is { Cpu.Cores.Length: > 0 } ? r.Cpu.Cores.Max() : null, r?.Cpu.Clock, r?.Gpu.Clock, _dpcLong,
                     m.Commit, m.CommitLimit, m.HardFaults, m.PageFiles.Count > 0 ? m.PageFiles.Sum(f => f.Used) : null,
-                    _disk.Current?.Busy, _disk.Current?.Latency, _disk.Current?.Queue, _disk.Current?.Temp, _disk.Current?.Read));
+                    _disk.Current?.Busy, _disk.Current?.Latency, _disk.Current?.Queue, _disk.Current?.Temp, _disk.Current?.Read, r?.Cpu.Power));
         }
     }
 

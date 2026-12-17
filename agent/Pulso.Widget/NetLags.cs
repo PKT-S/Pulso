@@ -40,6 +40,12 @@ public sealed class NetLag
     /// <summary>Saved before v1.2.0, when Pulso counted each network card's traffic several times over: its Mb/s are
     /// not shown, only how many times over its usual it went (that holds).</summary>
     public bool OldTraffic { get; init; }
+    /// <summary>On Wi‑Fi: the signal's usual (%) and its lowest during the lag (saved since 2026-12-17).</summary>
+    public double? WifiUsual { get; init; }
+    public double? WifiMin { get; init; }
+
+    /// <summary>The Wi‑Fi signal fell clearly below its usual during the lag.</summary>
+    public bool SignalDropped => WifiUsual is { } u && WifiMin is { } m && u - m >= 15;
 
     public double Seconds => Math.Max(1, (End - Start).TotalSeconds);
 
@@ -89,6 +95,8 @@ public sealed class NetLag
                 break;
             case "local":
                 parts.Add($"Tu router pasó de {Ms(GwUsual)} a {Ms(GwPeak)}: el problema estaba en tu casa ({(Link == "wifi" ? "el Wi‑Fi" : "el cable o el router")}), antes de internet.");
+                if (SignalDropped) parts.Add($"La señal del Wi‑Fi bajó al {Palette.Num(WifiMin, 0)} % (lo normal, {Palette.Num(WifiUsual, 0)} %): algo se interpuso, o te alejaste del router.");
+                else if (WifiMin is { } wm && Link == "wifi") parts.Add($"La señal se mantuvo ({Palette.Num(wm, 0)} % como mucho bajo): más bien interferencias de otras redes en tu canal, o el router saturado.");
                 break;
             case "isp":
                 parts.Add(InetPeak is not null && InetUsual is not null && InetPeak - InetUsual >= 30
@@ -105,6 +113,7 @@ public sealed class NetLag
                 break;
         }
         if (Cause != "busy" && top is not null && top.Down + top.Up >= 5) parts.Add($"Mientras tanto, {top.Name} usaba {Palette.Num(top.Down + top.Up, 1)} Mb/s.");
+        if (Cause != "local" && SignalDropped) parts.Add($"La señal del Wi‑Fi también bajó, al {Palette.Num(WifiMin, 0)} % (lo normal, {Palette.Num(WifiUsual, 0)} %).");
         if (Cause is not ("isp" or "server") && LostInet + LostSrv > 0) parts.Add($"Pings perdidos: {LostInet + LostSrv}.");
         if (CpuMax >= 95) parts.Add($"Tu CPU iba al {Palette.Num(CpuMax, 0)} %.");
         return string.Join(" ", parts);
@@ -119,7 +128,7 @@ public sealed class NetLag
         GwUsual = e.N("gwUsual"), GwPeak = e.N("gwPeak"), InetUsual = e.N("inetUsual"), InetPeak = e.N("inetPeak"), SrvUsual = e.N("srvUsual"), SrvPeak = e.N("srvPeak"),
         LostInet = (int)(e.N("lostInet") ?? 0), LostSrv = (int)(e.N("lostSrv") ?? 0),
         DownUsual = e.N("downUsual"), UpUsual = e.N("upUsual"), DownMax = e.N("downMax"), UpMax = e.N("upMax"), CpuMax = e.N("cpuMax"),
-        OldTraffic = e.TryGetProperty("oldTraffic", out var old) && old.ValueKind == JsonValueKind.True,
+        OldTraffic = e.TryGetProperty("oldTraffic", out var old) && old.ValueKind == JsonValueKind.True, WifiUsual = e.N("wifiUsual"), WifiMin = e.N("wifiMin"),
         Procs = e.A("procs").Select(p => new NetLagProc(p.S("name") ?? "?", p.N("down") ?? 0, p.N("up") ?? 0)).ToList(),
     }).ToList();
 }

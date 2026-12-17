@@ -94,6 +94,10 @@ public sealed class Settings
     public string? CpuFan { get; set; }
     /// <summary>Every 12 hours, ask GitHub whether there is a newer release (Updates.cs).</summary>
     public bool UpdateCheck { get; set; } = true;
+    /// <summary>Price of electricity, € per kWh, for «Consumo» in «Análisis».</summary>
+    public double EnergyPrice { get; set; } = 0.15;
+    /// <summary>The settings loaded (the pages read the price from here).</summary>
+    [System.Text.Json.Serialization.JsonIgnore] public static Settings? Current { get; private set; }
     /// <summary>The version whose card was answered «Ahora no»: not shown again (Ajustes keeps its link).</summary>
     public string? UpdateSkip { get; set; }
     /// <summary>The last update already told of («v1.2.1 2026-12-20T18:03:11…»), so it is told once.</summary>
@@ -102,7 +106,9 @@ public sealed class Settings
     private static readonly string File = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Pulso", "widget.json");
     private static readonly JsonSerializerOptions Json = new() { NumberHandling = System.Text.Json.Serialization.JsonNumberHandling.AllowNamedFloatingPointLiterals };
 
-    public static Settings Load()
+    public static Settings Load() => Current = Read();
+
+    private static Settings Read()
     {
         // Test aid: PULSO_WIDGET_RECT=x,y,w,h places the widget there (with a demo).
         if (Program.Demo && Environment.GetEnvironmentVariable("PULSO_WIDGET_RECT")?.Split(',') is [var x, var y, var w, var h])

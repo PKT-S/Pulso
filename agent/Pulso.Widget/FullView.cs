@@ -512,7 +512,9 @@ public sealed class FullView : Grid
         var quiet = server is not null && net.O("serverAnswersPing").ValueKind == JsonValueKind.False;
         var srvHist = net.Nums("serverHistory");
         var withServer = server is not null && !quiet && srvHist.Length > 0;
-        _net.Meta = server is not null ? $"servidor {server}" : "internet 1.1.1.1";
+        // on Wi‑Fi, its signal first: «Wi‑Fi 78 % · servidor …»
+        var wifi = net.S("link") == "wifi" && net.N("wifiSignal") is { } ws ? $"Wi‑Fi {Palette.Num(ws, 0)} %{(net.N("wifiChannel") is { } ch ? $" (canal {ch})" : "")} · " : "";
+        _net.Meta = wifi + (server is not null ? $"servidor {server}" : "internet 1.1.1.1");
         _srvSide.Set(withServer ? net.N("serverPing") : null, net.N("serverJitter"), net.N("serverLoss"),
             server is null ? (hasGame ? "buscando el servidor del juego…" : "con un juego abierto") : quiet ? "no responde al ping" : null);
         _inetSide.Set(net.N("internetPing") ?? net.N("ping"), net.N("internetJitter"), net.N("internetLoss"), null);

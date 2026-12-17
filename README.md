@@ -191,7 +191,33 @@ se queda ese trozo de pantalla como la barra de tareas: las ventanas maximizadas
   el aviso *El servidor va a tirones* y la sesión lo marca en su gráfica de ping. Si suben los dos, es tu conexión
   (aviso *Tu conexión va lenta*). El servidor solo aparece con un juego abierto; si no responde al ping, lo dice y
   enseña solo internet. Los dos avisos se activan o quitan en *Ajustes*. Las sesiones grabadas antes de esta versión
-  tienen una sola línea de ping.
+  tienen una sola línea de ping. Por Wi‑Fi, la tarjeta enseña también la señal y el canal, y cada lag dice si la señal
+  bajó en ese momento.
+- **Revisión del PC** (en *Análisis*): la frecuencia de cada pantalla, cómo va conectada la gráfica (PCIe x16 o x8, y
+  su generación), Resizable BAR, el plan de energía, el Modo juego, la programación de GPU acelerada por hardware y la
+  integridad de memoria. Solo lo lee: no cambia nada, y cada punto dice dónde se cambia.
+- **Estabilidad**: lee del registro de eventos de Windows los reinicios del driver de la gráfica, los errores de
+  hardware (WHEA), los apagados sin cerrar Windows y los cierres o cuelgues de tus juegos. Salen en *Análisis* y, si
+  pasaron jugando, como primer aviso del diagnóstico de esa sesión.
+- **¿Mejoró de verdad?**: tras un driver o un parche, la evolución de *Análisis* dice si el cambio en el 1% low es real
+  o cabe en lo que varían tus sesiones de por sí (intervalo del 95 % con las sesiones de antes y de después).
+- **Shaders**: si los tirones sin otra causa se juntan en los primeros minutos de cada partida, el diagnóstico lo
+  dice, y si es la primera sesión tras un driver o un parche.
+- **Notas**: cada sesión tiene una casilla para escribir una nota («ratón nuevo», «con amigos»), que sale también en
+  la evolución de *Análisis*.
+- **Tus pruebas** (en *Análisis*): compara las sesiones con y sin cada nota («sin Discord», «EXPO off») y con y sin
+  cada superposición enganchada al juego (Discord, Steam, NVIDIA, RivaTuner, OBS…), dentro del mismo juego y con el
+  mismo intervalo del 95 %. Las superposiciones las detecta el agente por las DLL que Windows carga en el juego, sin
+  abrir el proceso del juego (los anticheats vigilan eso).
+- **Qué te haría ganar más**: las causas de tus tirones ordenadas por tirones por hora, cada una con qué probar.
+- **La gráfica de otros programas**: además de la CPU, cuánto usan Chrome, Discord y compañía la gráfica, de normal y
+  en los tirones (si sube en ellos, la sesión sugiere quitar su aceleración por hardware).
+- **Revisión del PC**, además: la grabación en segundo plano de Xbox, el tamaño de la caché de shaders de NVIDIA, los
+  programas de RGB o de la placa en marcha (iCUE, MSI Center, Armoury Crate…) y el archivo de paginación.
+- **Tu internet por horas** y **Consumo** (en *Análisis*): los tirones de red por hora de juego a cada hora del día, y
+  los kWh de la gráfica y la CPU con lo que cuestan (el precio de la luz se pone en *Ajustes*).
+- **Tus datos** (en *Ajustes*): el tamaño de la base de datos, una copia en `Documentos\Pulso\Copias` y aligerar las
+  sesiones de hace más de 6 meses (se borra su detalle segundo a segundo; se quedan sus cifras, tirones y causas).
 
 ## Seguridad
 
@@ -200,7 +226,10 @@ El agente corre como administrador, así que no debe poder usarse como puerta de
 - **Solo se ejecuta como administrador desde Program Files**, donde los usuarios normales no pueden escribir: nadie
   puede cambiar su exe, sus DLL ni PresentMon por los suyos. Desde otra carpeta se niega a arrancar elevado.
 - **Solo escribe en `%ProgramData%\Pulso`**, una carpeta suya con permisos solo para SYSTEM y Administradores. Si
-  alguien la crea antes (o pone un enlace), la aparta y crea la suya. Nunca escribe en carpetas de usuario.
+  alguien la crea antes (o pone un enlace), la aparta y crea la suya. Nunca escribe en carpetas de usuario: la copia
+  de *Tus datos* la hace el agente dentro de esa carpeta, se la pasa al widget por la tubería (que solo abren tu
+  usuario y los administradores) y la guarda el widget, como tu usuario. Copiar y aligerar piden la cabecera
+  `X-Pulso`, como el resto de cambios, y no se hacen mientras se graba una partida.
 - **PresentMon** se comprueba (SHA-256 y firma de Intel) al instalar, y el agente vuelve a comprobar el hash antes de
   cada arranque.
 - **Sin red ni web**: el agente no abre ningún puerto. El widget le habla por una tubería con nombre de Windows

@@ -38,15 +38,20 @@ public static class Synthetic
                 if (start > DateTime.Now) continue;
                 var minutes = Math.Round(Math.Clamp(20 + r.NextDouble() * 150, 5, 240), 1);
                 var boost = day >= driverDay ? 1.06 : 1.0;
+                // Discord's overlay in most Deadlock sessions; without it a little better, for «Tus pruebas»
+                var discord = gi != 0 || r.NextDouble() < 0.7;
+                if (!discord) boost *= 1.05;
                 double J(double v, double s) => v * (1 + (r.NextDouble() - 0.5) * s);
                 list.Add(new SessionRow
                 {
                     Id = id++, Game = g.Exe, Name = g.Name, Start = start, Minutes = minutes,
                     Fps = Math.Round(J(g.Fps, 0.08), 1), Low = Math.Round(J(g.Low * boost, 0.12), 1), Low01 = Math.Round(J(g.Low * 0.45, 0.2), 1),
                     GpuMax = Math.Round(J(g.Gpu, 0.08)), CpuMax = Math.Round(J(g.Cpu, 0.08), 1), Ping = double.IsNaN(g.Ping) ? null : Math.Round(J(g.Ping, 0.3), 1),
-                    Stutters = (int)Math.Round(minutes * J(gi == 0 ? 2.2 : 0.4, 0.6)), Driver = day >= driverDay ? "621.24" : "616.10",
+                    Stutters = (int)Math.Round(minutes * J(gi == 0 ? 2.2 : 0.4, 0.6) * (discord ? 1 : 0.8)), Driver = day >= driverDay ? "621.24" : "616.10",
                     GameRamMax = Math.Round(J(g.Ram, 0.1), 2), RamMax = Math.Round(J(g.Ram + 13, 0.06), 1),
                     RamSpeed = 6000, OsBuild = day >= History.Today.AddDays(-20) ? "26100.9974" : "26100.9800", GameVersion = day >= History.Today.AddDays(-9) ? "1.2.0" : "1.1.4",
+                    Overlays = gi == 0 ? (discord ? "Discord, Steam" : "Steam") : "Steam", Note = !discord && r.NextDouble() < 0.6 ? "sin Discord" : null,
+                    GpuWh = Math.Round(minutes / 60 * J(g.Gpu * 4, 0.1), 1), CpuWh = day >= History.Today.AddDays(-40) ? Math.Round(minutes / 60 * J(95, 0.1), 1) : null,
                 });
             }
         }
@@ -132,6 +137,24 @@ public static class Synthetic
     public static List<History.Change> SettingsChanges() =>
         [new(History.Today.AddDays(-5), "settings", "deadlock.exe", "", History.SettingsText([("sg.ShadowQuality", "3", "1"), ("setting.r_citadel_ssao_quality", "3", "2")]))];
 
+    /// <summary>A month of things going wrong: two driver resets on the newest driver (one ending a session), a few
+    /// corrected hardware errors, one unexpected power-off.</summary>
+    public static List<PcEvent> PcEvents(long? session)
+    {
+        var rows = History.Sessions.OrderByDescending(s => s.Start).ToList();
+        if (rows.Count < 3) return [];
+        var a = rows[0]; var b = rows[2];
+        var list = new List<PcEvent>
+        {
+            new(a.End.AddSeconds(-20), "gpu_reset", "nvlddmkm", null, a.Id, a.Driver),
+            new(b.Start.AddMinutes(14), "gpu_reset", "nvlddmkm", null, b.Id, b.Driver),
+            new(History.Today.AddDays(-6).AddHours(22), "whea", "error corregido en la CPU", null, null, a.Driver),
+            new(History.Today.AddDays(-6).AddHours(23), "whea", "error corregido en la CPU", null, null, a.Driver),
+            new(History.Today.AddDays(-12).AddHours(1), "power_loss", null, null, null, b.Driver),
+        };
+        return list.Where(e => session is null || e.Session == session).OrderByDescending(e => e.When).ToList();
+    }
+
     public static List<ClipRow> Clips(SessionRow s)
     {
         var total = s.Minutes * 60;
@@ -161,7 +184,8 @@ public static class Synthetic
     public static CausesData Causes(SessionRow s) => new(
         [("nvlddmkm.sys", 90000, 1450, 0.82, 3), ("ndis.sys", 60000, 610, 0.41, 0), ("USBXHCI.SYS", 120000, 520, 0.12, 0), ("dxgkrnl.sys", 40000, 300, 0.2, 0), ("ACPI.sys", 2000, 90, 1.4, 2)],
         [("chrome.exe", 11.2, 14.8, 4), ("Discord.exe", 4.1, 9.6, 6), ("Spotify.exe", 6.3, 6.9, 1), ("dwm.exe", 18.5, 19.2, 0), ("Pulso.Widget.exe", 31.0, 31.6, 0)],
-        0.012, 0.004, s.Minutes * 60, s.Stutters, 2);
+        0.012, 0.004, s.Minutes * 60, s.Stutters, 2)
+    { Gpu = [("chrome.exe", 2.1, 6.8), ("Discord.exe", 1.2, 1.4), ("dwm.exe", 4.0, 4.3)] };
 
     public static PeriodCauses CausesFor(int days, string? exe) => new(
         [("Pico de CPU", 412), ("Driver", 61), ("Segundo plano", 38), ("Cambio de presentación", 22), ("Pico de ping", 17)], 1180,

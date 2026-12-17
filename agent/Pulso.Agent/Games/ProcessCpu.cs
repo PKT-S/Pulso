@@ -30,6 +30,13 @@ public sealed unsafe partial class ProcessCpu : IDisposable
     // At stutters: sum of each program's share in the interval of the stutter, and how often it was flagged.
     private readonly Dictionary<string, (double Sum, int Flagged)> _atHitch = new(StringComparer.OrdinalIgnoreCase);
     private int _hitches;
+    // The graphics card (Sensors.GpuEngines, once a second): each program's share now, its sum over the session, and
+    // the sum at stutters (the second before each one).
+    private Dictionary<int, string> _pidNames = [];
+    private Dictionary<string, float> _gpuNow = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, double> _gpuBase = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, double> _gpuAtHitch = new(StringComparer.OrdinalIgnoreCase);
+    private long _gpuSamples;
 
     /// <summary>The busiest other program in the last interval.</summary>
     public (string Name, double PctOfCore)? Top { get; private set; }
@@ -51,7 +58,7 @@ public sealed unsafe partial class ProcessCpu : IDisposable
 
     public void Reset()
     {
-        lock (_lock) { _base.Clear(); _samples = 0; _atHitch.Clear(); _hitches = 0; }
+        lock (_lock) { _base.Clear(); _samples = 0; _atHitch.Clear(); _hitches = 0; _gpuBase.Clear(); _gpuAtHitch.Clear(); _gpuSamples = 0; _gpuNow.Clear(); }
     }
 
     public void Scan(int excludePid)
@@ -120,6 +127,9 @@ public sealed unsafe partial class ProcessCpu : IDisposable
             p += next;
         }
         var from = _lastQpc;
+        var names = new Dictionary<int, string>(seen.Count);
+        foreach (var (spid, sname) in seen) names[spid] = sname;
+        lock (_lock) _pidNames = names;
         if (mem is not null) { LastMemIo = mem; _lastIo = io!; }
         _last = cur;
         _lastQpc = now;
@@ -139,6 +149,22 @@ public sealed unsafe partial class ProcessCpu : IDisposable
             }
         }
         Scanned?.Invoke(seen);
+    }
+
+    /// <summary>Each program's share of the graphics card this second (by process id, from GpuEngines); the game's own
+    /// is left out.</summary>
+    public void Gpu(Dictionary<int, float>? byPid, int excludePid)
+    {
+        if (byPid is null) return;
+        lock (_lock)
+        {
+            var now = new Dictionary<string, float>(StringComparer.OrdinalIgnoreCase);
+            foreach (var (pid, v) in byPid)
+                if (pid != excludePid && _pidNames.TryGetValue(pid, out var n) && !Skip.Contains(n)) now[n] = now.GetValueOrDefault(n) + v;
+            _gpuNow = now;
+            _gpuSamples++;
+            foreach (var (n, v) in now) _gpuBase[n] = _gpuBase.GetValueOrDefault(n) + v;
+        }
     }
 
     /// <summary>Windows' own upkeep: updates, the antivirus, the search index, telemetry. They start on their own, often
@@ -178,7 +204,11 @@ public sealed unsafe partial class ProcessCpu : IDisposable
             Sample? s = null;
             foreach (var r in _recent) if (qpc > r.From && qpc <= r.To) { s = r; break; }
             if (s is null) return null;
-            if (count) _hitches++;
+            if (count)
+            {
+                _hitches++;
+                foreach (var (n, v) in _gpuNow) _gpuAtHitch[n] = _gpuAtHitch.GetValueOrDefault(n) + v;
+            }
             (string, double, double)? best = null;
             double bestExcess = 0;
             foreach (var (n, v) in s.Pct)
@@ -208,7 +238,12 @@ public sealed unsafe partial class ProcessCpu : IDisposable
         return (mean, Math.Sqrt(Math.Max(0, b.Sq / _samples - mean * mean)));
     }
 
-    public sealed record ProcStat(string Name, double Normal, double AtStutters, int Flagged, int Stutters);
+    public sealed record ProcStat(string Name, double Normal, double AtStutters, int Flagged, int Stutters)
+    {
+        /// <summary>% of the graphics card, usually and at stutters (null: not measured).</summary>
+        public double? GpuNormal { get; init; }
+        public double? GpuAtStutters { get; init; }
+    }
 
     /// <summary>Programs that use at least 1 % of a core on average or were flagged: normal share vs share at stutters.</summary>
     public List<ProcStat> Stats()
@@ -217,12 +252,14 @@ public sealed unsafe partial class ProcessCpu : IDisposable
         {
             if (_samples == 0) return [];
             var list = new List<ProcStat>();
+            double? GpuOf(string n) => _gpuSamples > 0 ? Math.Round(_gpuBase.GetValueOrDefault(n) / _gpuSamples, 1) : null;
+            double? GpuAt(string n) => _gpuSamples > 0 && _hitches > 0 ? Math.Round(_gpuAtHitch.GetValueOrDefault(n) / _hitches, 1) : null;
             foreach (var (n, b) in _base)
             {
                 var normal = b.Sum / _samples;
                 var h = _atHitch.GetValueOrDefault(n);
-                if (normal < 1 && h.Flagged == 0) continue;
-                list.Add(new ProcStat(n, Math.Round(normal, 1), _hitches > 0 ? Math.Round(h.Sum / _hitches, 1) : 0, h.Flagged, _hitches));
+                if (normal < 1 && h.Flagged == 0 && !(GpuOf(n) >= 1)) continue;
+                list.Add(new ProcStat(n, Math.Round(normal, 1), _hitches > 0 ? Math.Round(h.Sum / _hitches, 1) : 0, h.Flagged, _hitches) { GpuNormal = GpuOf(n), GpuAtStutters = GpuAt(n) });
             }
             return list.OrderByDescending(p => p.AtStutters - p.Normal).Take(40).ToList();
         }

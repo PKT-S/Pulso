@@ -56,12 +56,26 @@ public static partial class Diagnosis
         _ => exe,
     };
 
-    public static Result Of(SessionRow s, SeriesData d, History.Averages? avg, List<double> marks, double? composed = null, List<CoverEvent>? covers = null, List<MatchRow>? matches = null, List<ClipRow>? clips = null)
+    public static Result Of(SessionRow s, SeriesData d, History.Averages? avg, List<double> marks, double? composed = null, List<CoverEvent>? covers = null, List<MatchRow>? matches = null, List<ClipRow>? clips = null, List<PcEvent>? pcEvents = null)
     {
         var items = new List<Item>();
         var tryList = new List<string>();
         var game = History.Game(s.Game).Name;
         string Pct(double x) => $"{Palette.Num(Math.Abs(x) * 100, 0)} %";
+
+        // ---- what went wrong on the PC during it (Windows' event logs): first, it may explain everything else
+        if (pcEvents is { Count: > 0 })
+        {
+            var worst = pcEvents.OrderBy(e => Array.IndexOf(PcEvent.Kinds, e.Kind)).First();
+            var names = pcEvents.GroupBy(e => e.Kind).OrderBy(g => Array.IndexOf(PcEvent.Kinds, g.Key))
+                .Select(g => Low(PcEvent.Name(g.Key)) + (g.Count() > 1 ? $" ({g.Count()} veces)" : "")).ToList();
+            var ended = pcEvents.Any(e => e.When >= s.End.AddSeconds(-60));
+            var at = (worst.When - s.Start).TotalSeconds;
+            items.Add(new(Kind.Bad, "Estabilidad", $"En esta sesión {string.Join(" y ", names)}{(ended ? ", al final: probablemente la cortó" : "")}. {PcEvent.Meaning(worst.Kind)}",
+                at >= 0 && at <= s.Minutes * 60 ? at : null));
+            if (worst.Kind is "gpu_reset" or "gpu_error") tryList.Add("Si la gráfica lleva overclock o undervolt, prueba sin él unas partidas; si no, prueba el driver anterior o el más nuevo.");
+            if (worst.Kind is "whea" or "power_loss") tryList.Add("Si la RAM va con EXPO/XMP o la CPU con Curve Optimizer, prueba unos días sin ellos: si los errores paran, era eso.");
+        }
 
         // ---- performance against the usual in this game
         if (avg is { Low: { } aLow } && s.Low is { } low)
@@ -93,6 +107,37 @@ public static partial class Diagnosis
             if (worst is not null) text += $". El peor en juego, de {Palette.Num(worst.Ms, 0)} ms, a los {Fmt.Mmss(worst.T)}.";
             if (loads > 0) text += $" Además, {loads} {Fmt.Plural(loads, "pausa", "pausas")} de más de medio segundo: casi seguro cargas de partida, no tirones jugando.";
             items.Add(new(kind, "Tirones", text, worst?.T));
+        }
+
+        // ---- overlays hooked into the game (from 2026-12-17): each one draws over every frame
+        if (Tags.OverlaysOf(s) is { Count: > 0 } hooked)
+        {
+            var names = hooked.Count == 1 ? hooked[0] : string.Join(", ", hooked.SkipLast(1)) + " y " + hooked[^1];
+            items.Add(new(Kind.Info, "Superposiciones", $"Se engancharon al juego: {names}. Cada una dibuja encima del juego en cada frame. Si tienes tirones, quita las que no uses unas partidas: «Tus pruebas», en Análisis, compara las sesiones con y sin cada una."));
+        }
+        if (s.Trimmed)
+            items.Add(new(Kind.Info, "Sesión aligerada", "Su detalle segundo a segundo se borró en Ajustes › Tus datos para ahorrar espacio: quedan sus cifras, sus tirones y sus causas, pero no se puede repetir."));
+
+        // ---- shaders or loading: stutters with no other cause bunched in the first minutes of each match
+        var unclear = d.Events.Where(e => e.Ms < 500 && e.Cause is "Sin causa clara" or "Carga desde disco").ToList();
+        if (unclear.Count >= 6 && s.Minutes >= 10)
+        {
+            var total = s.Minutes * 60;
+            var starts = matches is { Count: >= 2 } ? matches.Select(m => m.From).ToList() : [0.0];
+            bool Early(double t) => starts.Any(f => t >= f && t < f + 180);
+            var early = unclear.Where(e => Early(e.T)).ToList();
+            var share = (double)early.Count / unclear.Count;
+            var time = starts.Sum(f => Math.Clamp(total - f, 0, 180)) / total; // how much of the session those minutes are
+            if (share >= 0.5 && share >= 2 * time)
+            {
+                var text = $"{early.Count} de los {unclear.Count} tirones sin otra causa cayeron en los 3 primeros minutos de {(starts.Count > 1 ? "cada partida" : "la sesión")}: el juego estaba compilando shaders o cargando el mapa.";
+                var change = History.ChangesFor(s.Game).Where(c => c.Kind is "driver" or "game" && c.Day <= s.Day).MaxBy(c => c.Day);
+                var since = change is null ? 0 : History.Sessions.Count(x => x.Game == s.Game && x.Start >= change.Day && x.Start <= s.Start);
+                text += change is not null && since <= 3
+                    ? $" Es la {(since <= 1 ? "primera" : since == 2 ? "segunda" : "tercera")} sesión desde {change.Long}: tras un driver o un parche el juego vuelve a compilarlos, y suele ir a menos en unas partidas."
+                    : " Si se repite en cada partida, mira si el juego tiene una opción para compilar los shaders al arrancar.";
+                items.Add(new(Kind.Warn, "Shaders o carga del mapa", text, early[0].T));
+            }
         }
 
         // ---- temperatures under the same load, against the first weeks of history (any game: it is the same PC)

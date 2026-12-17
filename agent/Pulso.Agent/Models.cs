@@ -244,6 +244,10 @@ public sealed class NetInfo
     public int ServerLags { get; set; }
     /// <summary>"cable", "wifi" or null.</summary>
     public string? Link { get; set; }
+    /// <summary>On Wi‑Fi: the signal as Windows shows it (0–100 %), its RSSI (dBm) and channel (<see cref="Net.Wifi"/>).</summary>
+    public int? WifiSignal { get; set; }
+    public int? WifiRssi { get; set; }
+    public int? WifiChannel { get; set; }
     public double? Down { get; set; }
     public double? Up { get; set; }
     public double?[] History { get; set; } = [];
@@ -309,6 +313,15 @@ public sealed class SessionSummary
     public string? NetLink { get; set; }
     /// <summary>Minutes out of the game (alt-tab, the Start menu, another window in front); null on sessions recorded before it was kept.</summary>
     public double? AwayMinutes { get; set; }
+    /// <summary>Your note on it, if you wrote one.</summary>
+    public string? Note { get; set; }
+    /// <summary>The overlays that hooked into the game (Discord, Steam, NVIDIA…), comma-separated; null before 2026-12-17.</summary>
+    public string? Overlays { get; set; }
+    /// <summary>Energy the graphics card and the CPU used over it (Wh); the CPU's only since 2026-12-17.</summary>
+    public double? GpuWh { get; set; }
+    public double? CpuWh { get; set; }
+    /// <summary>Its second-by-second detail was removed to save space: it cannot be replayed.</summary>
+    public bool Trimmed { get; set; }
 }
 
 public sealed class SessionSeriesDto

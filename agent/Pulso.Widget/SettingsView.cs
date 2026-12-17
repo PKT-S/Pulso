@@ -191,6 +191,13 @@ public sealed class SettingsView : Page
         about.Children.Add(Row("Sesiones guardadas", "Se graban solas cuando un juego lleva 15 s a pantalla completa.", saved, rule: false));
         _ = Count(saved);
         about.Children.Add(Row("Dónde se guardan", "Solo los administradores pueden leerlas o cambiarlas.", Key(@"%ProgramData%\Pulso")));
+        // ---- your data: its size, a copy, slimming the old sessions (filled when the agent answers)
+        var data = new StackPanel();
+        about.Children.Add(data);
+        _ = DataRows(data);
+        var price = new Seg<double>(new[] { 0.10, 0.15, 0.20, 0.25, 0.30 }.Select(v => (v, $"{Palette.Num(v, 2)} €")), Nearest(set.EnergyPrice, [0.10, 0.15, 0.20, 0.25, 0.30]));
+        price.Changed += v => { set.EnergyPrice = v; host.SavePrefs(); };
+        about.Children.Add(Row("Precio de la luz", "Lo que pagas por kWh, para el «Consumo» de Análisis. Viene en tu factura.", price));
         about.Children.Add(Row("Ajustes del widget", "Posición, tamaño y todo lo de esta página (widget.json).", new Btn("Abrir carpeta", host.OpenPrefsFolder)));
         about.Children.Add(Row("Cómo funciona Pulso", "Qué hace falta, qué guarda y dónde, y por qué pide administrador.", new Btn("Abrir", host.Welcome)));
         // ---- versions (Updates.cs)
@@ -221,6 +228,70 @@ public sealed class SettingsView : Page
         }
         _about.Body.Children.Add(about);
         Arrange();
+    }
+
+    /// <summary>«Tus datos»: how big the database is, a copy of it in your Documents, and slimming the sessions older than
+    /// six months (two clicks: it cannot be undone).</summary>
+    private static async Task DataRows(StackPanel into)
+    {
+        const int months = 6;
+        var info = await History.Data(months);
+        if (info is null) return; // an older agent, or none
+        string Mb(long b) => b >= 1_000_000_000 ? $"{Palette.Num(b / 1e9, 1)} GB" : $"{Palette.Num(b / 1e6, 0)} MB";
+        into.Children.Add(Row("Tamaño de tus datos", info.Oldest is { } o ? $"{info.Sessions} {Fmt.Plural(info.Sessions, "sesión", "sesiones")} desde el {Fmt.LongDate(o.Date)}." : "Sin sesiones todavía.", Key(Mb(info.Bytes))));
+
+        var copyNote = new TextBlock { Text = @"Una copia de todas tus sesiones en Documentos\Pulso\Copias, para guardarla donde quieras. No se puede durante una partida.", FontSize = 13, Foreground = Palette.Brush(Palette.Muted), TextWrapping = TextWrapping.Wrap };
+        Btn? copy = null;
+        copy = new Btn("Copiar", async () =>
+        {
+            copy!.IsEnabled = false;
+            copyNote.Text = "Copiando…";
+            var (file, error) = await History.CopyData();
+            copy.IsEnabled = true;
+            copyNote.Text = file is not null ? $"Copiada: {file}" : error ?? "No se ha podido copiar.";
+            copyNote.Foreground = Palette.Brush(file is not null ? Palette.Soft : Palette.Warn);
+        });
+        into.Children.Add(RowWith("Copia de seguridad", copyNote, copy));
+
+        if (info.Old == 0) return;
+        var trimNote = new TextBlock
+        {
+            Text = $"{info.Old} {Fmt.Plural(info.Old, "sesión", "sesiones")} de hace más de {months} meses guardan aún su detalle segundo a segundo (unos {Mb(info.OldBytes)}). Aligerarlas lo borra: se quedan sus cifras, sus tirones y sus causas, pero no se podrán repetir. No se puede deshacer.",
+            FontSize = 13, Foreground = Palette.Brush(Palette.Muted), TextWrapping = TextWrapping.Wrap,
+        };
+        Btn? trim = null;
+        var armed = false;
+        trim = new Btn("Aligerar…", async () =>
+        {
+            if (!armed)
+            {
+                armed = true;
+                trim!.Text.Text = "Sí, aligerar";
+                trimNote.Text = $"¿Seguro? Borra el detalle de {info.Old} {Fmt.Plural(info.Old, "sesión", "sesiones")} para siempre. Pulsa otra vez para confirmar.";
+                trimNote.Foreground = Palette.Brush(Palette.Warn);
+                _ = Task.Delay(6000).ContinueWith(_ => trim.Dispatcher.Invoke(() => { if (armed && trim.IsEnabled) { armed = false; trim.Text.Text = "Aligerar…"; trimNote.Foreground = Palette.Brush(Palette.Muted); } }));
+                return;
+            }
+            armed = false;
+            trim!.IsEnabled = false;
+            trimNote.Text = "Aligerando y compactando…";
+            var (n, freed, error) = await History.TrimData(months);
+            trimNote.Text = error ?? $"Hecho: {n} {Fmt.Plural(n, "sesión", "sesiones")} aligeradas, {Mb(freed)} libres.";
+            trimNote.Foreground = Palette.Brush(error is null ? Palette.Soft : Palette.Warn);
+            trim.Text.Text = "Aligerar…";
+            trim.IsEnabled = error is not null;
+        });
+        into.Children.Add(RowWith("Aligerar las sesiones antiguas", trimNote, trim));
+    }
+
+    /// <summary>A row like <see cref="Row"/> whose note is a text block that changes (the result of the action).</summary>
+    private static FrameworkElement RowWith(string title, TextBlock note, UIElement control)
+    {
+        var text = new StackPanel { Margin = new Thickness(0, 10, 16, 10) };
+        text.Children.Add(new TextBlock { Text = title, FontSize = 13.5, FontFamily = Palette.SansSemi, Foreground = Palette.Brush(Palette.Text) });
+        note.Margin = new Thickness(0, 2, 0, 0);
+        text.Children.Add(note);
+        return new SettingRow(text, control, Ui.Rule());
     }
 
     /// <summary>The last update, if there has been one: how it ended, in words.</summary>
