@@ -86,12 +86,15 @@ public sealed partial class HardwareMonitor : IDisposable
         if (now - _pawnChecked < 15_000) return;
         _pawnChecked = now;
         if (!HasPawnIo()) return;
-        PawnIoInstalled = true;
         _log?.LogInformation("PawnIO instalado: se vuelven a abrir los sensores");
+        // the card of the sensors about to close is never read again, even if opening them afresh fails
+        _gpu = null;
+        _nvml.Use(null);
         try { _computer.Close(); } catch (Exception e) { _log?.LogWarning("Cerrar los sensores: {Message}", e.Message); }
         _boardOff = false;
         _computer = Open(board: true);
         SelectGpu();
+        PawnIoInstalled = true; // only once open: if it fails, it is tried again in 15 s
     }
 
     private static GpuVendor? VendorOf(IHardware hw) => hw.HardwareType switch
