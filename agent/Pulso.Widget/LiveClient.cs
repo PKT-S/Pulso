@@ -58,8 +58,8 @@ public static class ExperimentText
 }
 
 /// <summary>
-/// The agent's live WebSocket (over its named pipe, see AgentPipe): 2 messages a second during a game (each carries every frame since the last), 1 when there is none (nothing to
-/// animate then, so the widget idles). Reconnects every 2 s when the agent
+/// The agent's live WebSocket (over its named pipe, see AgentPipe): 10 messages a second during a game (each carries
+/// every frame since the last), 1 when there is none or nobody sees the widget (<see cref="Away"/>). Reconnects every 2 s when the agent
 /// is not running. Messages are handed to the UI thread through <paramref name="onSnapshot"/>.
 /// </summary>
 public sealed class LiveClient(Action<Snapshot> onSnapshot, Action<bool> onConnected)
@@ -67,9 +67,17 @@ public sealed class LiveClient(Action<Snapshot> onSnapshot, Action<bool> onConne
     private static readonly Uri Url = new("ws://pulso/ws/live");
     private static readonly HttpMessageInvoker Invoker = new(AgentPipe.Handler, disposeHandler: false);
 
+    private const int MaxMessage = 8 * 1024 * 1024;
+    private volatile bool _away;
+    /// <summary>The widget is put away: set from the UI thread, asked for with the next message.</summary>
+    public bool Away { get => _away; set => _away = value; }
+
+    /// <summary>Messages a second to ask the agent for: as often as the dashboard during a game, if it can be seen.</summary>
+    internal static int RateFor(bool inGame, bool away) => inGame && !away ? 10 : 1;
+
     public async Task RunAsync(CancellationToken ct)
     {
-        var buffer = new byte[64 * 1024];
+        var buffer = new byte[64 * 1024]; // grows to the largest message, which is parsed right where it arrived
         while (!ct.IsCancellationRequested)
         {
             try
@@ -79,22 +87,24 @@ public sealed class LiveClient(Action<Snapshot> onSnapshot, Action<bool> onConne
                 var rate = 2;
                 await ws.SendAsync("{\"rate\":2}"u8.ToArray(), WebSocketMessageType.Text, true, ct);
                 onConnected(true);
-                using var ms = new MemoryStream();
                 while (ws.State == WebSocketState.Open && !ct.IsCancellationRequested)
                 {
-                    ms.SetLength(0);
-                    WebSocketReceiveResult r;
+                    var length = 0;
+                    ValueWebSocketReceiveResult r;
                     do
                     {
-                        r = await ws.ReceiveAsync(buffer, ct);
-                        if (r.MessageType == WebSocketMessageType.Close) break;
-                        ms.Write(buffer, 0, r.Count);
-                        if (ms.Length > 8 * 1024 * 1024) throw new InvalidDataException("message too large");
-                    } while (!r.EndOfMessage);
+                        if (length == buffer.Length)
+                        {
+                            if (length >= MaxMessage) throw new InvalidDataException("message too large");
+                            Array.Resize(ref buffer, Math.Min(MaxMessage, length * 2));
+                        }
+                        r = await ws.ReceiveAsync(buffer.AsMemory(length), ct);
+                        length += r.Count;
+                    } while (!r.EndOfMessage && r.MessageType != WebSocketMessageType.Close);
                     if (r.MessageType == WebSocketMessageType.Close) break;
-                    var snap = Parse(ms.GetBuffer().AsSpan(0, (int)ms.Length));
+                    var snap = Parse(buffer.AsSpan(0, length));
                     onSnapshot(snap);
-                    var want = snap.Game is null ? 1 : 10; // as often as the dashboard during a game
+                    var want = RateFor(snap.Game is not null, _away);
                     if (want != rate)
                     {
                         rate = want;
@@ -111,8 +121,8 @@ public sealed class LiveClient(Action<Snapshot> onSnapshot, Action<bool> onConne
 
     internal static Snapshot Parse(ReadOnlySpan<byte> json)
     {
-        using var doc = JsonDocument.Parse(json.ToArray());
-        var root = doc.RootElement;
+        // The element keeps the one copy made of the message (nothing to dispose, nothing to clone) and goes along as Raw.
+        var root = JsonElement.Parse(json);
         static double? D(JsonElement e, string name) =>
             e.ValueKind == JsonValueKind.Object && e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.Number ? v.GetDouble() : null;
         static JsonElement O(JsonElement e, string name) =>
@@ -140,10 +150,13 @@ public sealed class LiveClient(Action<Snapshot> onSnapshot, Action<bool> onConne
             evCause = O(e, "cause").ValueKind == JsonValueKind.String ? O(e, "cause").GetString() : null;
         }
 
-        var frames = new List<(double, double)>();
+        List<(double, double)> frames = [];
         if (O(root, "frames") is { ValueKind: JsonValueKind.Array } fr)
+        {
+            frames.EnsureCapacity(fr.GetArrayLength());
             foreach (var f in fr.EnumerateArray())
                 if (f.ValueKind == JsonValueKind.Array && f.GetArrayLength() >= 2) frames.Add((f[0].GetDouble(), f[1].GetDouble()));
+        }
 
         return new Snapshot
         {
@@ -161,7 +174,7 @@ public sealed class LiveClient(Action<Snapshot> onSnapshot, Action<bool> onConne
             Stutters60 = (int)(D(root, "stutters60") ?? 0),
             Now = (long)(D(root, "now") ?? 0),
             Frames = frames,
-            Raw = root.Clone(),
+            Raw = root,
         };
     }
 }
