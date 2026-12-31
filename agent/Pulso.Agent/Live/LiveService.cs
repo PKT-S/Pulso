@@ -255,9 +255,10 @@ public sealed partial class LiveService : BackgroundService
             }
             else if (now - _candidateSince >= Confirm)
             {
+                // before taking the game as being recorded: a session that could not be opened is tried again the next second
+                _rec.Start(_gameExe, _gameName, GpuDriver.Current() ?? _reading?.Gpu.Driver);
                 _gamePid = fg;
                 _lastFrames = now;
-                _rec.Start(_gameExe, _gameName, GpuDriver.Current() ?? _reading?.Gpu.Driver);
                 try
                 {
                     var path = Win32.ImagePath(fg);

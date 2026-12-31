@@ -1229,6 +1229,51 @@ Test("Bucle en vivo: un sensor y la grabación fallan, y todo lo demás sigue y 
     finally { foreach (var f in new[] { file, file + "-wal", file + "-shm" }) try { File.Delete(f); } catch { /* still open */ } }
 });
 
+Test("Partida: si no se pudo abrir la sesión, se reintenta al segundo siguiente", () => WithDb((db, _) =>
+{
+    const string exe = "pulso-test-partida.exe";
+    var log = new ListLogger<LiveService>();
+    var rec = Recorder(db);
+    using var mem = new MemoryMonitor(NullLogger<MemoryMonitor>.Instance);
+    using var disk = new DiskMonitor(NullLogger<DiskMonitor>.Instance);
+    using var dpc = new DpcMonitor(NullLogger<DpcMonitor>.Instance);
+    using var exp = new Experiment(NullLogger<Experiment>.Instance);
+    using var procs = new ProcessLog(db);
+    var hub = new FrameHub();
+    using var net = new Pulso.Agent.Net.NetworkMonitor(NullLogger<Pulso.Agent.Net.NetworkMonitor>.Instance);
+    var noSensors = (HardwareMonitor)System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(typeof(HardwareMonitor));
+    using var live = new LiveService(noSensors, hub, net, rec, new PresentMonReader(hub, NullLogger<PresentMonReader>.Instance), mem, disk,
+        new GameCatalog(db, NullLogger<GameCatalog>.Instance), dpc, exp, new LiveHistory(db),
+        new Pulso.Agent.Net.NetIncidents(db, NullLogger<Pulso.Agent.Net.NetIncidents>.Instance), procs, log);
+    void Set(string field, object value) =>
+        (typeof(LiveService).GetField(field, System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)
+         ?? throw new Exception($"LiveService ya no tiene {field}: ajusta la prueba")).SetValue(live, value);
+
+    Pulso.Agent.Options.Forced.Add(exe);
+    try
+    {
+        // this process plays the game, in front for a minute already: the next detection opens its session
+        Set("_candidatePid", Environment.ProcessId);
+        Set("_candidateSince", DateTime.UtcNow.AddMinutes(-1));
+        Set("_candidateSeen", DateTime.UtcNow);
+        Set("_gameExe", exe); Set("_gameName", "Partida");
+        for (var i = 0; i < 400; i++) hub.Add(new Frame { App = exe, Pid = Environment.ProcessId, Ms = 5 });
+        Thread.Sleep(1100); // the rate counts whole seconds
+        db.Exec("CREATE TRIGGER lleno BEFORE INSERT ON sessions BEGIN SELECT RAISE(ABORT, 'disco lleno'); END");
+
+        live.Tick();
+        True(!rec.Active, "no se pudo abrir");
+        Eq(1, log.Count("game detection failed"), "y se avisa");
+
+        db.Exec("DROP TRIGGER lleno");
+        for (var i = 0; i < 10; i++) live.Tick(); // the next second
+        True(rec.Active, "al segundo siguiente se graba");
+        Eq(1L, Num(db, "SELECT COUNT(*) FROM sessions"), "una sola sesión");
+        rec.End();
+    }
+    finally { Pulso.Agent.Options.Forced.Remove(exe); }
+}));
+
 Test("Un sensor que falla se reintenta cada vez menos, y al volver vuelve a cada segundo", () =>
 {
     var time = new FakeTime();
