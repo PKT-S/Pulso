@@ -1,0 +1,186 @@
+# The gate between develop and master. On every push to develop, and on every pull request to master, it compiles Pulso,
+# runs its tests and packs the app as a dry run. A pull request to master that comes from this repository's develop, is
+# not a draft and passes all of that is approved by github-actions[bot]; merging it is still a person's decision.
+#
+# It never publishes: no tag, no release, no artifact (that is release.yml, on a tag v*).
+#
+# Three jobs, so that what the pull request compiles and runs is never next to a token that can write: "validate-branch"
+# checks where it comes from, "verify" compiles and tests with a read-only token, and "approve", the only one with write
+# access to pull requests, checks nothing out and only talks to GitHub.
+#
+# The approval needs Settings > Actions > General > "Allow GitHub Actions to create and approve pull requests". That
+# setting is for the whole repository, and a pull request runs its own version of this file: whoever can push a branch
+# here can write a workflow that approves. The approval says "it compiles and passes", not "somebody has reviewed it".
+name: Develop a master
+
+on:
+  push:
+    branches: [develop]
+  pull_request:
+    branches: [master]
+    types: [opened, synchronize, reopened, ready_for_review]
+
+permissions:
+  contents: read
+
+jobs:
+  validate-branch:
+    name: Comprobar la rama de origen
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      # Branch and repository names only ever reach the script through environment variables, never pasted into it.
+      - name: Solo develop de este repositorio
+        shell: bash
+        env:
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          BASE_REPO: ${{ github.repository }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+        run: |
+          if [[ "$HEAD_REPO" != "$BASE_REPO" ]]; then
+            echo "::error::A master solo se llega desde la rama develop de $BASE_REPO, no desde un fork. Abre la PR hacia develop."
+            exit 1
+          fi
+          if [[ "$HEAD_REF" != 'develop' ]]; then
+            echo "::error::A master solo se llega desde la rama develop. Abre la PR de esta rama hacia develop."
+            exit 1
+          fi
+          echo "La PR viene de la rama develop de $BASE_REPO."
+
+  verify:
+    name: Compilar, probar y empaquetar
+    needs: [validate-branch]
+    # validate-branch is skipped on a push. "!cancelled()" and not "always()", which would run even in a cancelled run.
+    if: ${{ !cancelled() && (github.event_name == 'push' || needs.validate-branch.result == 'success') }}
+    # A new push to a pull request cancels the verification of the one before, and with it its approval. Only here and
+    # not for the whole workflow, so that "approve" is never cut off between approving and looking again. Every commit
+    # of develop is checked: each has its own group, because GitHub keeps only one job waiting per group.
+    concurrency:
+      group: develop-to-master-${{ github.event.pull_request.number || github.sha }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+    runs-on: windows-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+      DOTNET_NOLOGO: '1'
+    steps:
+      # Actions pinned to the same commits as in release.yml. On a pull request this is develop already merged into
+      # master: what master would become.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: '10.0.x'
+
+      # The same build as the release's: PresentMon checked (SHA-256), publish, and the tests against the published files.
+      # In CI (CI=true) tests that Smart App Control did not let run count as a failure (scripts/test.ps1).
+      - name: Compilar y pasar las pruebas
+        shell: powershell
+        run: ./scripts/build.ps1
+
+      # The tests reference the agent and the widget, so this compiles all three. build.ps1 does not stop at warnings.
+      # On purpose, a package with a known vulnerability (NuGetAudit) also stops here: then a person decides.
+      - name: Sin avisos del compilador
+        shell: pwsh
+        run: dotnet build agent/Pulso.Tests -c Release --no-incremental --nologo -warnaserror
+
+      # A version nobody would release: v0.0.0-verify.<commit>.
+      - name: Versión de prueba
+        id: version
+        shell: pwsh
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          "version=v0.0.0-verify.$($env:HEAD_SHA.Substring(0, 7))" >> $env:GITHUB_OUTPUT
+
+      # The release's own packaging, which only leaves files in dist\ (release.yml is what publishes them, on a tag v*).
+      - name: Empaquetar en seco
+        shell: powershell
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: ./scripts/package-release.ps1 -Version $env:VERSION
+
+      # What install.ps1 and the one-click update (Updater.cs) expect of a downloaded ZIP.
+      - name: Comprobar el paquete
+        shell: pwsh
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          $zip = (Resolve-Path dist/Pulso-win-x64.zip).Path
+          $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
+          $sums = @(Get-Content dist/SHA256SUMS.txt)
+          if ($sums.Count -ne 1 -or $sums[0] -cne "$hash  Pulso-win-x64.zip") { throw 'SHA256SUMS.txt no coincide con el ZIP' }
+          if ((Get-Item $zip).Length -gt 200MB) { throw 'El ZIP pasa de 200 MB: el actualizador no lo descargaría (MaxZip, Updater.cs)' }
+
+          $archive = [IO.Compression.ZipFile]::OpenRead($zip)
+          try {
+              $names = @($archive.Entries.FullName)
+              $odd = @($names | Where-Object { $_ -notlike 'Pulso/*' -or $_ -match '\\|(^|/)\.\.(/|$)' })
+              if ($odd.Count) { throw "Rutas no válidas en el ZIP: $($odd -join ', ')" }
+              $needed = 'Instalar Pulso.cmd', 'LICENSE', 'scripts/install.cmd', 'scripts/install.ps1',
+                  'scripts/install-autostart.ps1', 'scripts/uninstall.cmd', 'scripts/uninstall.ps1',
+                  'dist/build.ok', 'dist/release.txt', 'dist/build/tools/PresentMon.exe', 'dist/build/Pulso.ico',
+                  'dist/build/Pulso.Agent.exe', 'dist/build/Pulso.Agent.dll', 'dist/build/Pulso.Agent.runtimeconfig.json',
+                  'dist/build/Pulso.Widget.exe', 'dist/build/Pulso.Widget.dll', 'dist/build/Pulso.Widget.runtimeconfig.json'
+              $missing = @($needed | Where-Object { "Pulso/$_" -cnotin $names })
+              if ($missing.Count) { throw "Faltan archivos en el ZIP: $($missing -join ', ')" }
+
+              $reader = [IO.StreamReader]::new($archive.GetEntry('Pulso/dist/release.txt').Open())
+              try { $release = $reader.ReadToEnd() -split '\r?\n' } finally { $reader.Dispose() }
+          }
+          finally { $archive.Dispose() }
+          if ("version=$env:VERSION" -cnotin $release) { throw "release.txt no lleva la versión $env:VERSION" }
+          if ("commit=$env:GITHUB_SHA" -cnotin $release) { throw "release.txt no lleva el commit $env:GITHUB_SHA" }
+          Write-Host "Paquete correcto: $env:VERSION, $($names.Count) archivos, SHA-256 $hash"
+
+  approve:
+    name: Aprobar la PR
+    needs: [validate-branch, verify]
+    if: >-
+      github.event_name == 'pull_request' &&
+      github.event.pull_request.base.ref == 'master' &&
+      github.event.pull_request.head.ref == 'develop' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      !github.event.pull_request.draft &&
+      needs.validate-branch.result == 'success' &&
+      needs.verify.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      pull-requests: write  # approve; the only job that can write
+    steps:
+      # gh comes with GitHub's runners: no third-party action gets the token.
+      - name: Aprobar
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          # An approval goes to the pull request's latest commit, which may no longer be the one verified: look before...
+          latest() { gh pr view "$PR_NUMBER" --json headRefOid --jq .headRefOid; }
+          current="$(latest)"
+          if [[ "$current" != "$HEAD_SHA" ]]; then
+            echo "::error::Hay un commit más nuevo (${current:0:7}) que el verificado (${HEAD_SHA:0:7}): no se aprueba."
+            exit 1
+          fi
+          body="Verificación automática correcta del commit ${HEAD_SHA:0:7} de develop: compila sin avisos, pasa todas las pruebas y la app se empaqueta bien. Aprobada para master."
+          if ! gh pr review "$PR_NUMBER" --approve --body "$body"; then
+            echo "::error::No se pudo aprobar la PR. Comprueba en Settings > Actions > General que esté marcado «Allow GitHub Actions to create and approve pull requests»."
+            exit 1
+          fi
+          # ...and after: a commit that arrived in between must not keep an approval it did not earn. Asking for changes
+          # replaces this bot's approval until the run of the new commit approves.
+          current="$(latest || true)"
+          if [[ "$current" != "$HEAD_SHA" ]]; then
+            gh pr review "$PR_NUMBER" --request-changes --body "Se retira la aprobación: solo se verificó el commit ${HEAD_SHA:0:7} y no se puede confirmar que siga siendo el último. La siguiente verificación correcta volverá a aprobar."
+            echo "::error::El commit verificado (${HEAD_SHA:0:7}) ya no consta como el último: se retira la aprobación."
+            exit 1
+          fi
