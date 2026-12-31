@@ -81,6 +81,246 @@ Test("Versión del driver de NVIDIA desde la de Windows", () =>
     Eq<string?>(null, GpuDriver.Pick([("Microsoft", "10.0.26100.1", null)]), "solo el básico de Microsoft");
 });
 
+// ---------------------------------------------------------------- which graphics card to watch (dedicated over integrated)
+static GpuCandidate NvGpu(string? name, double? vram = null, string? id = "/gpu-nvidia/0") => new(GpuVendor.Nvidia, name, id, vram);
+static GpuCandidate AmdGpu(string? name, double? vram = null, string? id = "/gpu-amd/0") => new(GpuVendor.Amd, name, id, vram);
+static GpuCandidate IntelIgpu(string? name, double? vram = null) => new(GpuVendor.Intel, name, "/gpu-intel-integrated/0", vram);
+static GpuCandidate IntelDgpu(string? name, double? vram = null) => new(GpuVendor.Intel, name, "/gpu-intel/0", vram);
+
+// picks from the list as given and reversed: the same card must win whatever Windows enumerates first
+void Wins(GpuCandidate winner, GpuCandidate other, string what)
+{
+    Eq<int?>(0, GpuSelector.Pick([winner, other]), what + " (primera)");
+    Eq<int?>(1, GpuSelector.Pick([other, winner]), what + " (segunda)");
+}
+
+Test("Gráfica: la dedicada gana a la integrada del procesador", () =>
+{
+    var rx = AmdGpu("AMD Radeon RX 6700 XT", 12288);
+    Wins(rx, IntelIgpu("Intel(R) UHD Graphics 770", 128), "UHD + RX");
+    Wins(rx, IntelIgpu("Intel(R) Iris(R) Xe Graphics", 128), "Iris + RX");
+    Wins(rx, AmdGpu("AMD Radeon(TM) Graphics", 512, "/gpu-amd/1"), "iGPU de AMD + RX");
+    Wins(IntelDgpu("Intel(R) Arc(TM) A770 Graphics", 16384), IntelIgpu("Intel(R) UHD Graphics 770", 128), "iGPU de Intel + Arc");
+    Wins(IntelDgpu("Intel(R) Arc(TM) A770 Graphics", 16384), AmdGpu("AMD Radeon(TM) Graphics", 512), "iGPU de AMD + Arc");
+});
+
+Test("Gráfica: la integrada pierde aunque tenga más memoria asignada", () =>
+{
+    Wins(AmdGpu("AMD Radeon RX 6400", 4096), AmdGpu("AMD Radeon(TM) Graphics", 16384, "/gpu-amd/1"), "iGPU con más VRAM");
+    Wins(NvGpu("NVIDIA GeForce RTX 3050"), AmdGpu("AMD Radeon 780M Graphics", 16384), "NVIDIA sin VRAM conocida + iGPU de 16 GB");
+});
+
+Test("Gráfica: con integrada y NVIDIA gana NVIDIA, y NVML mide esa misma", () =>
+{
+    var igpu = IntelIgpu("Intel(R) UHD Graphics 770", 128);
+    var nv = NvGpu("NVIDIA GeForce RTX 3090", 24576);
+    Wins(nv, igpu, "iGPU + NVIDIA");
+    IReadOnlyList<Nvml.Card> cards = [new("NVIDIA GeForce RTX 3090", 0x220410DE, 0x146710DE, 1, 24576)];
+    const string pnp = @"PCI\VEN_10DE&DEV_2204&SUBSYS_146710DE&REV_A1\4&1&0&0008";
+    GpuCandidate[] gpus = [igpu, nv];
+    var picked = gpus[GpuSelector.Pick(gpus)!.Value];
+    Eq<int?>(0, Nvml.Match(picked.Name, pnp, 1, cards, soleNvidia: false), "la tarjeta NVML es la elegida");
+});
+
+Test("Gráfica: entre varias dedicadas, la de más memoria", () =>
+{
+    Wins(NvGpu("NVIDIA GeForce RTX 4090", 24576), NvGpu("NVIDIA GeForce GTX 1650", 4096, "/gpu-nvidia/1"), "dos NVIDIA");
+    Wins(AmdGpu("AMD Radeon RX 6800 XT", 16384), NvGpu("NVIDIA GeForce RTX 3070", 8192), "RX de 16 GB + RTX de 8 GB");
+    Eq<int?>(0, GpuSelector.Pick([NvGpu("NVIDIA GeForce RTX 3080", 10240), NvGpu("NVIDIA GeForce RTX 3080", 10240, "/gpu-nvidia/1")]), "gemelas: la primera");
+});
+
+Test("Gráfica: memoria desconocida o absurda cuenta como cero", () =>
+{
+    Wins(NvGpu("NVIDIA GeForce RTX 3060", 12288, "/gpu-nvidia/1"), NvGpu("NVIDIA GeForce RTX 4090"), "NVIDIA sin monitor (sin VRAM) frente a una conocida");
+    Wins(AmdGpu("AMD Radeon RX 6600", 8192), NvGpu("NVIDIA GeForce RTX 3080"), "la VRAM pesa más que la marca");
+    Wins(AmdGpu("AMD Radeon RX 550", 2048), NvGpu("NVIDIA GeForce GT 710", double.NaN), "NaN");
+    Wins(AmdGpu("AMD Radeon RX 550", 2048), NvGpu("NVIDIA GeForce GT 710", -5000), "negativa");
+});
+
+Test("Gráfica: a igualdad de GB enteros, NVIDIA; el resultado no cambia al repetir", () =>
+{
+    var nv = NvGpu("NVIDIA GeForce RTX 3070", 8000); // 7.8 GB rounds to 8
+    var rx = AmdGpu("AMD Radeon RX 6600 XT", 8192);
+    Wins(nv, rx, "empate a 8 GB");
+    GpuCandidate[] gpus = [rx, IntelIgpu("Intel(R) UHD Graphics 770", 128), nv];
+    for (var i = 0; i < 50; i++) Eq<int?>(2, GpuSelector.Pick(gpus), "repetición");
+});
+
+Test("Gráfica: si solo hay integrada se usa; sin ninguna, nada", () =>
+{
+    Eq<int?>(0, GpuSelector.Pick([IntelIgpu("Intel(R) UHD Graphics 630")]), "Intel");
+    Eq<int?>(0, GpuSelector.Pick([AmdGpu("AMD Radeon(TM) Graphics", 512)]), "AMD");
+    Eq<int?>(null, GpuSelector.Pick([]), "lista vacía");
+    Eq<int?>(null, GpuSelector.Pick([], "RTX 4070"), "lista vacía con preferencia");
+});
+
+Test("Gráfica: nombres nulos, vacíos o raros no rompen nada", () =>
+{
+    foreach (var name in new[] { null, "", "   ", "\u0000\u0007", "(((((", "🎮 GPU ñ", "'; DROP TABLE x;--", new string('x', 10_000) })
+    {
+        foreach (var vendor in new[] { GpuVendor.Nvidia, GpuVendor.Amd, GpuVendor.Intel })
+        {
+            var g = new GpuCandidate(vendor, name, null, null);
+            True(!GpuSelector.IsIntegrated(g), "sin pistas no es integrada");
+            Eq<int?>(0, GpuSelector.Pick([g]), "única");
+            Eq<int?>(0, GpuSelector.Pick([g], "RTX 4070"), "con preferencia");
+            Eq(0, GpuSelector.MatchTier(g, "RTX 4070"), "no coincide");
+        }
+    }
+});
+
+Test("Gráfica: cuáles son integradas", () =>
+{
+    (GpuCandidate Gpu, bool Integrated)[] table =
+    [
+        (NvGpu("NVIDIA GeForce MX150"), false), (NvGpu("NVIDIA Tegra Graphics"), false),
+        (IntelIgpu("Intel(R) UHD Graphics 770"), true),
+        (IntelIgpu("Intel(R) Arc(TM) Graphics"), true), // Meteor Lake: only the identifier tells
+        (IntelDgpu("Intel(R) Iris(R) Xe MAX Graphics"), false), (IntelDgpu("Intel(R) Arc(TM) A770 Graphics"), false),
+        (new(GpuVendor.Intel, "Intel(R) UHD Graphics", null, null), false),
+        (AmdGpu("AMD Radeon(TM) Graphics"), true), (AmdGpu("AMD Radeon 780M Graphics"), true),
+        (AmdGpu("AMD Radeon Vega 8 Graphics"), true), (AmdGpu("AMD Radeon RX Vega 10 Graphics"), true),
+        (AmdGpu("AMD Radeon 610M"), true), (AmdGpu("AMD Radeon 780M"), true), (AmdGpu("AMD Radeon 8060S"), true),
+        (AmdGpu("AMD Radeon HD 7660D"), true), (AmdGpu("AMD Radeon HD 8650G"), true), (AmdGpu("AMD Radeon HD 7900 Series"), false),
+        (AmdGpu("AMD Radeon HD 7970M"), false), (AmdGpu("AMD Radeon RX 6800M"), false), (AmdGpu("AMD Radeon RX 7600S"), false),
+        (AmdGpu("Radeon (TM) RX 480 Graphics"), false), (AmdGpu("AMD Radeon RX 580 Series"), false),
+        (AmdGpu("AMD Radeon Pro WX 7100 Graphics"), false), (AmdGpu("AMD Radeon RX Vega M GH Graphics"), false),
+        (AmdGpu("AMD Radeon RX Vega 64"), false), (AmdGpu("AMD Radeon VII"), false),
+    ];
+    foreach (var (gpu, integrated) in table) Eq(integrated, GpuSelector.IsIntegrated(gpu), gpu.Name!);
+});
+
+Test("Gráfica: los nombres se comparan sin marcas, espacios de más ni mayúsculas", () =>
+{
+    Eq("amd radeon graphics", GpuSelector.Normalize("  AMD Radeon(TM)   Graphics\t"));
+    Eq("intel arc a770 graphics", GpuSelector.Normalize("Intel(R) Arc(TM) A770 Graphics"));
+    Eq("radeon rx x y", GpuSelector.Normalize("Radeon™ RX® x(C)y"));
+    Eq("a b", GpuSelector.Normalize("\u0001a\r\n\u007fb\u0000"), "caracteres de control");
+    Eq("", GpuSelector.Normalize(null)); Eq("", GpuSelector.Normalize("  (TM) "));
+});
+
+Test("Gráfica preferida: se limpia y se acorta", () =>
+{
+    Eq<string?>("rtx 4070", GpuSelector.CleanPreference("  RTX   4070\r\n"));
+    foreach (var empty in new[] { null, "", "   ", "\u0000\u0007\r\n", "(TM) ®" }) Eq<string?>(null, GpuSelector.CleanPreference(empty), "vacía");
+    Eq<string?>(new string('a', 256), GpuSelector.CleanPreference(new string('A', 5000)), "máximo 256");
+});
+
+Test("Gráfica preferida: identificador, final del nombre o parte del nombre", () =>
+{
+    var ti = NvGpu("NVIDIA GeForce RTX 4070 Ti", 12288, "/gpu-nvidia/1");
+    Eq(3, GpuSelector.MatchTier(ti, "/gpu-nvidia/1"), "identificador");
+    Eq(2, GpuSelector.MatchTier(ti, "RTX 4070 Ti"), "final del nombre");
+    Eq(2, GpuSelector.MatchTier(ti, "nvidia geforce rtx 4070 ti"), "nombre entero");
+    Eq(1, GpuSelector.MatchTier(ti, "RTX 4070"), "parte del nombre");
+    Eq(1, GpuSelector.MatchTier(ti, "070 Ti"), "el final, pero no palabra entera");
+    Eq(0, GpuSelector.MatchTier(ti, "RX 6800"), "nada");
+    Eq(0, GpuSelector.MatchTier(ti, null), "sin preferencia");
+    Eq(0, GpuSelector.MatchTier(ti, "   "), "en blanco");
+});
+
+Test("Gráfica preferida: manda sobre la elección automática", () =>
+{
+    GpuCandidate[] two = [NvGpu("NVIDIA GeForce RTX 4070 Ti", 16384), NvGpu("NVIDIA GeForce RTX 4070", 12288, "/gpu-nvidia/1")];
+    Eq<int?>(1, GpuSelector.Pick(two, "RTX 4070"), "4070, no la Ti");
+    Eq<int?>(0, GpuSelector.Pick(two, "4070 Ti"), "la Ti");
+    GpuCandidate[] mixed = [AmdGpu("AMD Radeon RX 6700 XT", 12288), AmdGpu("AMD Radeon(TM) Graphics", 512, "/gpu-amd/1")];
+    Eq<int?>(1, GpuSelector.Pick(mixed, "  radeon(tm)    graphics "), "integrada forzada, con (TM) y espacios");
+    GpuCandidate[] twins = [NvGpu("NVIDIA GeForce RTX 3090", 24576), NvGpu("NVIDIA GeForce RTX 3090", 24576, "/gpu-nvidia/1")];
+    Eq<int?>(1, GpuSelector.Pick(twins, "/gpu-nvidia/1"), "la segunda gemela por identificador");
+    const string path = @"/gpu-intel-integrated/\\?\PCI#VEN_8086&DEV_A780&SUBSYS_7D251462&REV_04#3&11583659&0&10#{1ca05180-a699-450a-9a0c-de4fbe3ddd89}";
+    GpuCandidate[] intel = [IntelDgpu("Intel(R) Arc(TM) A770 Graphics", 16384), new(GpuVendor.Intel, "Intel(R) UHD Graphics 770", path, null)];
+    Eq<int?>(1, GpuSelector.Pick(intel, path), "la integrada de Intel por su identificador, que es muy largo");
+    Eq<int?>(1, GpuSelector.Pick(intel, GpuSelector.Normalize(path)), "tal como sale en agent.log");
+    GpuCandidate[] sizes = [NvGpu("NVIDIA GeForce RTX 3050", 8192), NvGpu("NVIDIA GeForce RTX 3090", 24576, "/gpu-nvidia/1")];
+    Eq<int?>(1, GpuSelector.Pick(sizes, "geforce"), "coinciden las dos: decide el orden automático");
+});
+
+Test("Gráfica preferida: si ya no está o viene vacía, elección automática", () =>
+{
+    GpuCandidate[] gpus = [IntelIgpu("Intel(R) UHD Graphics 770", 128), AmdGpu("AMD Radeon RX 6700 XT", 12288)];
+    foreach (var pref in new[] { null, "", "   ", "\u0000\u0007", "RTX 4090", "/gpu-nvidia/7", new string('z', 5000) })
+        Eq<int?>(1, GpuSelector.Pick(gpus, pref), "automática");
+});
+
+Test("Bus PCI a partir de la ubicación que da Windows", () =>
+{
+    Eq<int?>(38, GpuSelector.BusOf(@"@System32\drivers\pci.sys,#65536;PCI bus %1, device %2, function %3;(38,0,0)"));
+    Eq<int?>(0, GpuSelector.BusOf(@"@System32\drivers\pci.sys,#65536;PCI bus %1, device %2, function %3;(0,2,0)"), "bus 0");
+    foreach (var bad in new[] { null, "", "PCI bus 38", "PCI bus %1, device %2, function %3", "()", "(,0,0)", "(a,0,0)", "(38", "(99999999999,0,0)" })
+        Eq<int?>(null, GpuSelector.BusOf(bad), $"mal formada «{bad}»");
+    Eq<int?>(null, GpuSelector.BusOf("(\u0663\u0668,0,0)"), "cifras que no son ASCII");
+});
+
+// NVML: which of its cards is the chosen one
+const string Pnp3090 = @"PCI\VEN_10DE&DEV_2204&SUBSYS_146710DE&REV_A1\4&2283F625&0&0019";
+static Nvml.Card C3090(int? bus) => new("NVIDIA GeForce RTX 3090", 0x220410DE, 0x146710DE, bus, 24576);
+static Nvml.Card C1650(int? bus) => new("NVIDIA GeForce GTX 1650", 0x1F8210DE, 0x8D921462, bus, 4096);
+
+Test("NVML: identificadores PCI desde el PNP de Windows", () =>
+{
+    Eq<(uint, uint)?>((0x220410DEu, 0x146710DEu), Nvml.PciIds(Pnp3090));
+    Eq<(uint, uint)?>((0x1F0810DEu, 0x04671028u), Nvml.PciIds(@"PCI\VEN_10DE&DEV_1F08&SUBSYS_04671028&REV_A1\4&1"), "SUBSYS con cero delante");
+    foreach (var bad in new[] { null, "", "basura", @"PCI\VEN_10DE&DEV_2204", @"PCI\VEN_10DE&DEV_ZZZZ&SUBSYS_146710DE", @"PCI\VEN_10DE&DEV_2204&SUBSYS_1467" })
+        Eq<(uint, uint)?>(null, Nvml.PciIds(bad), $"«{bad}»");
+});
+
+Test("NVML: con una sola NVIDIA en los dos lados, es esa", () =>
+{
+    Eq<int?>(0, Nvml.Match(null, null, null, [C3090(1)], soleNvidia: true), "sin datos");
+    Eq<int?>(0, Nvml.Match("otra", @"PCI\VEN_10DE&DEV_1111&SUBSYS_22223333", 9, [C3090(1)], soleNvidia: true), "datos distintos");
+    Eq<int?>(null, Nvml.Match(null, null, null, [C3090(1)], soleNvidia: false), "con más de una NVIDIA hay que coincidir");
+    Eq<int?>(null, Nvml.Match("NVIDIA GeForce RTX 3090", Pnp3090, 1, [], soleNvidia: true), "ninguna tarjeta");
+});
+
+Test("NVML: empareja por identificadores PCI, en cualquier orden", () =>
+{
+    Eq<int?>(0, Nvml.Match("NVIDIA GeForce RTX 3090", Pnp3090, 1, [C3090(1), C1650(2)], soleNvidia: true));
+    Eq<int?>(1, Nvml.Match("NVIDIA GeForce RTX 3090", Pnp3090, 1, [C1650(2), C3090(1)], soleNvidia: true), "orden inverso");
+    Eq<int?>(0, Nvml.Match("NVIDIA GeForce RTX 3090", Pnp3090, 7, [C3090(1), C1650(2)], soleNvidia: true), "una sola coincidencia: el bus no la descarta");
+    Eq<int?>(null, Nvml.Match("NVIDIA GeForce GTX 1650", @"PCI\VEN_10DE&DEV_2204&SUBSYS_99999999", 2, [C3090(1), C1650(2)], soleNvidia: true), "PCI conocido y ninguno igual: el nombre no vale");
+});
+
+Test("NVML: dos tarjetas gemelas se distinguen por el bus", () =>
+{
+    Eq<int?>(1, Nvml.Match("NVIDIA GeForce RTX 3090", Pnp3090, 2, [C3090(1), C3090(2)], soleNvidia: true));
+    Eq<int?>(0, Nvml.Match("NVIDIA GeForce RTX 3090", Pnp3090, 2, [C3090(2), C3090(1)], soleNvidia: true), "orden inverso");
+    Eq<int?>(null, Nvml.Match("NVIDIA GeForce RTX 3090", Pnp3090, null, [C3090(1), C3090(2)], soleNvidia: true), "sin bus no se adivina");
+    Eq<int?>(null, Nvml.Match("NVIDIA GeForce RTX 3090", Pnp3090, 5, [C3090(1), C3090(2)], soleNvidia: true), "bus que no es de ninguna");
+});
+
+Test("NVML: sin PNP se empareja por nombre", () =>
+{
+    IReadOnlyList<Nvml.Card> cards = [C1650(2), C3090(1)];
+    Eq<int?>(1, Nvml.Match("NVIDIA GeForce RTX 3090", null, null, cards, soleNvidia: false));
+    Eq<int?>(1, Nvml.Match("GeForce RTX 3090", null, null, cards, soleNvidia: false), "sin «NVIDIA» delante");
+    Eq<int?>(null, Nvml.Match("NVIDIA GeForce RTX 4090", null, 1, cards, soleNvidia: false), "nombre que no está");
+    Eq<int?>(null, Nvml.Match(null, null, 1, cards, soleNvidia: false), "sin nombre");
+    Eq<int?>(null, Nvml.Match("NVIDIA GeForce RTX 3090", null, null, [C3090(1), C3090(2)], soleNvidia: false), "nombre repetido");
+    Eq<int?>(1, Nvml.Match("NVIDIA GeForce RTX 3090", null, 2, [C3090(1), C3090(2)], soleNvidia: false), "nombre repetido, con bus");
+});
+
+Test("Versión del driver de la marca de la gráfica elegida", () =>
+{
+    (string, string?, string?)[] all = [("NVIDIA", "32.0.16.2124", null), ("Advanced Micro Devices, Inc.", "31.0.24027.1012", "24.5.1"), ("Intel Corporation", "31.0.101.5590", null)];
+    Eq("621.24", GpuDriver.Pick(all, GpuVendor.Nvidia));
+    Eq("24.5.1", GpuDriver.Pick(all, GpuVendor.Amd));
+    Eq("31.0.101.5590", GpuDriver.Pick(all, GpuVendor.Intel));
+    Eq("621.24", GpuDriver.Pick(all), "sin marca, como antes");
+    Eq<string?>(null, GpuDriver.Pick([("Intel Corporation", "31.0.101.5590", null)], GpuVendor.Nvidia), "no hay de esa marca");
+    Eq<string?>(null, GpuDriver.Pick([("NVIDIA", "32.0.16", null), ("Advanced Micro Devices, Inc.", "31.0.24027.1012", "24.5.1")], GpuVendor.Nvidia), "ilegible: no se usa la de otra marca");
+});
+
+Test("Gráfica preferida: el argumento manda sobre el archivo", () =>
+{
+    string[] file = ["# Pulso: gráfica a vigilar", "", "   ", "  # RX 580", "  RTX   4070  ", "RX 6800"];
+    Eq<string?>("arc a770", Pulso.Agent.Options.PickGpu("  Arc(TM)  A770 ", file), "argumento");
+    foreach (var arg in new[] { null, "", "   ", "\u0007", "(TM)" }) Eq<string?>("rtx 4070", Pulso.Agent.Options.PickGpu(arg, file), "primera línea útil");
+    Eq<string?>(null, Pulso.Agent.Options.PickGpu(null, ["# solo comentarios", ""]), "nada");
+    Eq<string?>(null, Pulso.Agent.Options.PickGpu(null, []), "archivo vacío");
+    Eq<string?>(new string('a', 256), Pulso.Agent.Options.PickGpu(null, [new string('a', 500)]), "línea larguísima");
+});
+
 // ---------------------------------------------------------------- game settings files
 Test("Ajustes de Source 2 (video.txt)", () =>
 {
