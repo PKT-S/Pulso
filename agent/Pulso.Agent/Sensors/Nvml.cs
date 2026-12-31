@@ -26,6 +26,9 @@ public sealed partial class Nvml : IDisposable
     /// <summary>The cards there were when the agent started, in NVML's order.</summary>
     public IReadOnlyList<Card> Cards { get; } = [];
 
+    // Only from System32, where the driver puts it: by name alone Windows would also search the user's PATH, and this runs
+    // as administrator. Init is the first call, nothing else runs if it fails, and the others reuse the loaded nvml.dll.
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     [LibraryImport(Lib, EntryPoint = "nvmlInit_v2")] private static partial int Init();
     [LibraryImport(Lib, EntryPoint = "nvmlShutdown")] private static partial int Shutdown();
     [LibraryImport(Lib, EntryPoint = "nvmlDeviceGetCount_v2")] private static partial int GetCount(out uint count);
