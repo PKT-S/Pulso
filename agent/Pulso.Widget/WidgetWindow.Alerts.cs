@@ -213,7 +213,9 @@ public sealed partial class WidgetWindow
         _toast.Scale = _mode == Mode.Full ? _scale : Math.Max(0.8, _scale);
         _alerts.GpuTemp = _set.AlertGpuTemp; _alerts.CpuTemp = _set.AlertCpuTemp; _alerts.Off = [.. _set.AlertsOff];
         if (_set.Alerts && _alerts.Check(s) is { } a) _toast.Show(a.Text, a.Tone, _set.AlertSeconds);
-        PassClicks(_set.ClickThrough && s.Game is not null && !s.Background && !_interactive);
+        var playing = s.Game is not null && !s.Background && !_interactive;
+        PassClicks(_set.ClickThrough && playing);
+        Motion.SetPlaying(playing);
         WatchUpdates(s);
         if (s.Game is not null && _updateCard is { Showing: true, Busy: false } uc) { uc.Hide(); _ = DropUpdateCard(uc); } // a game starts: out of the way
 

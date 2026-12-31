@@ -39,9 +39,36 @@ public static class Palette
         return b;
     }
     public static T Frozen<T>(T f) where T : Freezable { f.Freeze(); return f; }
-    public static Typeface Face(FontFamily f, FontWeight? w = null) => new(f, FontStyles.Normal, w ?? FontWeights.Normal, FontStretches.Normal);
+    // One typeface per family and weight: finding its glyphs again is most of what a new one costs.
+    private static readonly Dictionary<(FontFamily, FontWeight), Typeface> Faces = [];
+    public static Typeface Face(FontFamily f, FontWeight? w = null)
+    {
+        var key = (f, w ?? FontWeights.Normal);
+        if (!Faces.TryGetValue(key, out var t)) Faces[key] = t = new(f, FontStyles.Normal, key.Item2, FontStretches.Normal);
+        return t;
+    }
+    public static Pen Dashed(Brush b, double width, params double[] dash) => Frozen(new Pen(b, width) { DashStyle = Frozen(new DashStyle(dash, 0)) });
     public static readonly CultureInfo Es = CultureInfo.GetCultureInfo("es-ES");
     public static string Num(double? v, int d) => v is null || !double.IsFinite(v.Value) ? "—" : v.Value.ToString("N" + d, Es);
+}
+
+/// <summary>A gradient between two heights of a chart, made again only when they move (the charts redraw ten times a
+/// second during a game, mostly at the same scale).</summary>
+public sealed class HeightGradient(params (Color Color, double At)[] stops)
+{
+    /// <summary>What a charted line fades to under it: its colour, then nothing.</summary>
+    public static HeightGradient Under(Color c) => new((Palette.A(c, 0.32), 0), (Palette.A(c, 0.08), 0.6), (Palette.A(c, 0), 1));
+
+    private LinearGradientBrush? _brush;
+    private double _from, _to;
+
+    public Brush Between(double from, double to)
+    {
+        if (_brush is not null && Math.Abs(from - _from) < 0.1 && Math.Abs(to - _to) < 0.1) return _brush;
+        _from = from; _to = to;
+        return _brush = Palette.Frozen(new LinearGradientBrush(new GradientStopCollection(stops.Select(s => new GradientStop(s.Color, s.At))), new Point(0, from), new Point(0, to))
+            { MappingMode = BrushMappingMode.Absolute });
+    }
 }
 
 /// <summary>
@@ -274,6 +301,20 @@ public sealed class Gauge : FrameworkElement
     private static readonly Pen MarkerPen = Stroke(Palette.Brush(Palette.Text), 2.2), MarkerGlow = Stroke(Palette.Brush(Palette.Ground, 0.9), 4.6);
     private static readonly Dictionary<Color, (Pen Tick, Pen Glow1, Pen Glow2, Pen Value)> Pens = [];
     private readonly Dictionary<(string, int, double, double), FormattedText> _texts = [];
+    private static readonly (Point In, Point Out)[] Ticks = [.. Enumerable.Range(0, 28).Select(i =>
+    {
+        var a = A0 + Sweep * i / 27;
+        return (new Point(Cx + 55 * Math.Cos(a), Cy + 55 * Math.Sin(a)), new Point(Cx + 58 * Math.Cos(a), Cy + 58 * Math.Sin(a)));
+    })];
+    // the last arc and the last scale: most redraws are for the number alone
+    private (double F, Geometry G)? _arcDrawn;
+    private MatrixTransform? _box;
+
+    private MatrixTransform Box(double k, double x, double y)
+    {
+        if (_box is { Matrix: var m } b && m.M11 == k && m.OffsetX == x && m.OffsetY == y) return b;
+        return _box = Palette.Frozen(new MatrixTransform(k, 0, 0, k, x, y));
+    }
 
     private static Geometry Arc(double frac)
     {
@@ -326,7 +367,7 @@ public sealed class Gauge : FrameworkElement
         var d = Math.Min(W, H);
         if (d < 24) return;
         var k = d / 120;
-        dc.PushTransform(new MatrixTransform(k, 0, 0, k, (W - d) / 2, (H - d) / 2));
+        dc.PushTransform(Box(k, (W - d) / 2, (H - d) / 2));
 
         var level = Level();
         var c = level == 2 ? Palette.Neg : level == 1 ? Palette.Warn : _tone;
@@ -334,18 +375,15 @@ public sealed class Gauge : FrameworkElement
         var f = Math.Clamp(_f, 0, 1);
         var on = _value is not null;
 
-        for (var i = 0; i < 28; i++)
-        {
-            var a = A0 + Sweep * i / 27;
-            var lit = on && (double)i / 27 <= f;
-            dc.DrawLine(lit ? pens.Tick : TickOff, new Point(Cx + 55 * Math.Cos(a), Cy + 55 * Math.Sin(a)), new Point(Cx + 58 * Math.Cos(a), Cy + 58 * Math.Sin(a)));
-        }
+        for (var i = 0; i < Ticks.Length; i++)
+            dc.DrawLine(on && (double)i / 27 <= f ? pens.Tick : TickOff, Ticks[i].In, Ticks[i].Out);
         // red: a halo along the horseshoe (not around the whole circle), and a wider glow under the arc
         if (level == 2) { dc.DrawGeometry(null, HaloWide, Track); dc.DrawGeometry(null, HaloNarrow, Track); }
         dc.DrawGeometry(null, TrackPen, Track);
         if (on && f > 0.002)
         {
-            var arc = Arc(f);
+            if (_arcDrawn is not { } was || was.F != f) _arcDrawn = was = (f, Arc(f));
+            var arc = was.G;
             if (level == 2) { dc.DrawGeometry(null, AlarmGlow1, arc); dc.DrawGeometry(null, AlarmGlow2, arc); }
             dc.DrawGeometry(null, pens.Glow1, arc);
             dc.DrawGeometry(null, pens.Glow2, arc);
@@ -424,51 +462,51 @@ public sealed class FrameChart : FrameworkElement
     public double Scale
     {
         get => _scale;
-        set { _scale = value; var m = Math.Min(value, 1.4); _ring.Width = _ring.Height = 11 * m; _ring.StrokeThickness = 1.5 * m; }
+        set
+        {
+            _scale = value;
+            var m = Math.Min(value, 1.4);
+            _ripple.Scale = m;
+            _stutterRing = Palette.Frozen(new Pen(Palette.Brush(Palette.Neg, 0.35), 3 * m));
+            _line = null;
+            _labels.Clear();
+        }
     }
 
     private string? _drawnEmpty;
-    // .live-head::after: a ring that ripples out of the newest point (scale 1 → 3.2, fading, 1.4 s, forever)
-    private readonly System.Windows.Shapes.Ellipse _ring = new() { IsHitTestVisible = false, Width = 11, Height = 11, Opacity = 0 };
-    private readonly SolidColorBrush _ringBrush = new(Colors.Transparent);
-    private readonly ScaleTransform _ringScale = new(1, 1);
-    private readonly TranslateTransform _ringAt = new();
-    private Storyboard? _rippleSb;
-    private Color _ringColor;
+    private readonly HeadRipple _ripple;
+
+    // Redrawn ten times a second during a game: what does not change between two drawings is kept.
+    private static readonly Pen GridPen = Palette.Dashed(Palette.Brush(Palette.Grid), 1, 2, 4), StutterLine = Palette.Dashed(Palette.Brush(Palette.Neg, 0.45), 1, 3, 3);
+    private static readonly Pen HeadEdge = Palette.Frozen(new Pen(Palette.Brush(Palette.Ground), 1.5));
+    private static readonly double[] Steps = [2, 5, 10, 20, 25, 50, 100, 200, 500];
+    private readonly HeightGradient _fill = HeightGradient.Under(Palette.Frames), _hot = new((Palette.Frames, 0), (Palette.Neg, 1));
+    private readonly Dictionary<(string, FontFamily, double, double), FormattedText> _labels = [];
+    private Pen _stutterRing = Palette.Frozen(new Pen(Palette.Brush(Palette.Neg, 0.35), 3));
+    private Pen? _line;
+    private double[] _buckets = [];
 
     public FrameChart()
     {
-        _ring.Stroke = _ringBrush;
-        var tg = new TransformGroup(); tg.Children.Add(_ringScale); tg.Children.Add(_ringAt);
-        _ring.RenderTransform = tg; _ring.RenderTransformOrigin = new Point(0.5, 0.5);
-        AddVisualChild(_ring);
-        Motion.HzChanged += () => { if (_rippleSb is not null) Ripple(_ringColor, true); };
+        _ripple = new HeadRipple(this);
+        AddVisualChild(_ripple.Ring);
     }
 
     protected override int VisualChildrenCount => 1;
-    protected override Visual GetVisualChild(int index) => _ring;
-    protected override Size ArrangeOverride(Size size) { _ring.Arrange(new Rect(0, 0, _ring.Width, _ring.Height)); return size; }
-    protected override Size MeasureOverride(Size available) { _ring.Measure(available); return base.MeasureOverride(available); }
+    protected override Visual GetVisualChild(int index) => _ripple.Ring;
+    protected override Size ArrangeOverride(Size size) { _ripple.Ring.Arrange(new Rect(0, 0, _ripple.Ring.Width, _ripple.Ring.Height)); return size; }
+    protected override Size MeasureOverride(Size available) { _ripple.Ring.Measure(available); return base.MeasureOverride(available); }
 
-    private void Ripple(Color c, bool restart = false)
+    private FormattedText Label(string s, FontFamily f, double size, double dpi)
     {
-        if (_rippleSb is not null && c == _ringColor && !restart) return;
-        _ringColor = c;
-        _rippleSb?.Stop();
-        var sb = new Storyboard { RepeatBehavior = RepeatBehavior.Forever };
-        var sx = new DoubleAnimation(1, 3.2, TimeSpan.FromSeconds(1.4)) { EasingFunction = Motion.Spring };
-        var sy = sx.Clone();
-        var fade = new ColorAnimation(Palette.A(c, 0.9), Palette.A(c, 0), TimeSpan.FromSeconds(1.4)) { EasingFunction = Motion.Spring };
-        Storyboard.SetTarget(sx, _ring); Storyboard.SetTargetProperty(sx, new PropertyPath("RenderTransform.Children[0].ScaleX"));
-        Storyboard.SetTarget(sy, _ring); Storyboard.SetTargetProperty(sy, new PropertyPath("RenderTransform.Children[0].ScaleY"));
-        Storyboard.SetTarget(fade, _ring); Storyboard.SetTargetProperty(fade, new PropertyPath("Stroke.Color"));
-        sb.Children.Add(sx); sb.Children.Add(sy); sb.Children.Add(fade);
-        Motion.Rate(sb);
-        sb.Begin();
-        _rippleSb = sb;
+        if (_labels.TryGetValue((s, f, size, dpi), out var t)) return t;
+        if (_labels.Count > 40) _labels.Clear();
+        return _labels[(s, f, size, dpi)] = new FormattedText(s, Palette.Es, FlowDirection.LeftToRight, Palette.Face(f), size, Palette.Brush(Palette.Muted), dpi);
     }
 
-    private void StopRipple() { _rippleSb?.Stop(); _rippleSb = null; _ring.Opacity = 0; }
+    /// <summary>The line's pen, kept while its brush is the same one.</summary>
+    private Pen LinePen(Brush b, double width) =>
+        _line is not null && ReferenceEquals(_line.Brush, b) ? _line : _line = Palette.Frozen(new Pen(b, width) { LineJoin = PenLineJoin.Round });
 
     public void Push(int pid, List<(double T, double Ms)> frames)
     {
@@ -493,23 +531,22 @@ public sealed class FrameChart : FrameworkElement
         if (w < 20 || h < 16) return;
         var dpi = VisualTreeHelper.GetDpi(this).PixelsPerDip;
         dc.DrawRectangle(Brushes.Transparent, null, new Rect(0, 0, w, h)); // hit-testable, so the window can be dragged by it
-        var gridPen = Palette.Frozen(new Pen(Palette.Brush(Palette.Grid), 1) { DashStyle = new DashStyle([2, 4], 0) });
 
         if (_frames.Count < 2)
         {
-            for (var i = 1; i <= 2; i++) dc.DrawLine(gridPen, new Point(0, h * i / 3), new Point(w, h * i / 3));
-            StopRipple();
+            for (var i = 1; i <= 2; i++) dc.DrawLine(GridPen, new Point(0, h * i / 3), new Point(w, h * i / 3));
+            _ripple.Hide();
             if (EmptyText is { } t)
             {
-                var ft = new FormattedText(t, Palette.Es, FlowDirection.LeftToRight, Palette.Face(Palette.Sans), Math.Max(10, Math.Min(12.5 * s, h / 4)),
-                    Palette.Brush(Palette.Muted), dpi);
+                var ft = Label(t, Palette.Sans, Math.Max(10, Math.Min(12.5 * s, h / 4)), dpi);
                 if (ft.Width < w - 12) dc.DrawText(ft, new Point((w - ft.Width) / 2, (h - ft.Height) / 2));
             }
             return;
         }
 
         var n = Math.Max(30, (int)(w / (3 * s)));
-        var buckets = new double[n];
+        if (_buckets.Length != n) _buckets = new double[n]; else Array.Clear(_buckets);
+        var buckets = _buckets;
         var t1 = _frames[^1].T; var t0 = t1 - Window;
         foreach (var (t, ms) in _frames)
         {
@@ -521,26 +558,21 @@ public sealed class FrameChart : FrameworkElement
         _top = target > _top ? _top + (target - _top) * 0.6 : _top + (target - _top) * 0.1;
 
         // y axis: dashed lines with their value in mono, like the dashboard's chart
-        var face = Palette.Face(Palette.Mono);
         var axisFont = Math.Max(9, 10.5 * s);
         double padTop = 8 * s, padBottom = 2;
-        var gutter = new FormattedText("00", Palette.Es, FlowDirection.LeftToRight, face, axisFont, Brushes.Black, dpi).Width + 8 * s;
+        var gutter = Label("00", Palette.Mono, axisFont, dpi).Width + 8 * s;
         double x0 = gutter, pw = w - gutter - 6 * s, ph = h - padTop - padBottom;
         double Y(double v) => padTop + ph - Math.Min(v, _top) / _top * ph;
         double X(int k) => x0 + (double)k / (n - 1) * pw;
 
-        var step = new[] { 2.0, 5, 10, 20, 25, 50, 100, 200, 500 }.First(st => _top / st <= 3.5);
+        var step = Steps.First(st => _top / st <= 3.5);
         for (var v = step; v < _top; v += step)
         {
-            dc.DrawLine(gridPen, new Point(x0, Y(v)), new Point(w, Y(v)));
-            var lab = new FormattedText(v.ToString("0", Palette.Es), Palette.Es, FlowDirection.LeftToRight, face, axisFont, Palette.Brush(Palette.Muted), dpi);
+            dc.DrawLine(GridPen, new Point(x0, Y(v)), new Point(w, Y(v)));
+            var lab = Label(v.ToString("0", Palette.Es), Palette.Mono, axisFont, dpi);
             dc.DrawText(lab, new Point(gutter - 7 * s - lab.Width, Y(v) - lab.Height / 2));
         }
-        if (_top > Stutter)
-        {
-            var thr = Palette.Frozen(new Pen(Palette.Brush(Palette.Neg, 0.45), 1) { DashStyle = new DashStyle([3, 3], 0) });
-            dc.DrawLine(thr, new Point(x0, Y(Stutter)), new Point(w, Y(Stutter)));
-        }
+        if (_top > Stutter) dc.DrawLine(StutterLine, new Point(x0, Y(Stutter)), new Point(w, Y(Stutter)));
 
         var line = new StreamGeometry();
         var area = new StreamGeometry();
@@ -563,67 +595,60 @@ public sealed class FrameChart : FrameworkElement
         line.Freeze(); area.Freeze();
 
         var c = Palette.Frames;
-        var fill = new LinearGradientBrush { StartPoint = new Point(0, padTop), EndPoint = new Point(0, padTop + ph), MappingMode = BrushMappingMode.Absolute };
-        fill.GradientStops.Add(new GradientStop(Palette.A(c, 0.32), 0));
-        fill.GradientStops.Add(new GradientStop(Palette.A(c, 0.08), 0.6));
-        fill.GradientStops.Add(new GradientStop(Palette.A(c, 0), 1));
-        dc.DrawGeometry(Palette.Frozen(fill), null, area);
+        dc.DrawGeometry(_fill.Between(padTop, padTop + ph), null, area);
 
         // stroke: the area's colour, turning red between 72 % of the stutter line and the line itself
-        Brush strokeBrush = Palette.Brush(c);
-        if (_top > Stutter * 0.72)
-        {
-            var sb = new LinearGradientBrush { StartPoint = new Point(0, Y(Stutter * 0.72)), EndPoint = new Point(0, Y(Stutter)), MappingMode = BrushMappingMode.Absolute };
-            sb.GradientStops.Add(new GradientStop(c, 0)); sb.GradientStops.Add(new GradientStop(Palette.Neg, 1));
-            strokeBrush = Palette.Frozen(sb);
-        }
+        var strokeBrush = _top > Stutter * 0.72 ? _hot.Between(Y(Stutter * 0.72), Y(Stutter)) : Palette.Brush(c);
         var m = Math.Min(s, 1.4);
-        dc.DrawGeometry(null, new Pen(strokeBrush, 2 * m) { LineJoin = PenLineJoin.Round }, line);
+        dc.DrawGeometry(null, LinePen(strokeBrush, 2 * m), line);
 
-        var ring = new Pen(Palette.Brush(Palette.Neg, 0.35), 3 * m);
         for (var k = 0; k < n; k++)
             if (buckets[k] >= Stutter)
-                dc.DrawEllipse(Palette.Brush(Palette.Neg), ring, new Point(X(k), Y(buckets[k])), 3.5 * m, 3.5 * m);
+                dc.DrawEllipse(Palette.Brush(Palette.Neg), _stutterRing, new Point(X(k), Y(buckets[k])), 3.5 * m, 3.5 * m);
         // live head, red when the newest frame is a stutter, with its ripple
         var hc = lastMs >= Stutter ? Palette.Neg : c;
         dc.DrawEllipse(Palette.Brush(hc, 0.22), null, last, 8 * m, 8 * m);
-        dc.DrawEllipse(Palette.Brush(hc), new Pen(Palette.Brush(Palette.Ground), 1.5), last, 3.5 * m, 3.5 * m);
-        _ringAt.X = last.X - 5.5 * m; _ringAt.Y = last.Y - 5.5 * m;
-        _ring.Opacity = 1;
-        Ripple(hc);
+        dc.DrawEllipse(Palette.Brush(hc), HeadEdge, last, 3.5 * m, 3.5 * m);
+        _ripple.At(last, hc);
     }
 }
 
 /// <summary>The brand mark: a rounded tile with an ECG trace that keeps drawing itself (icons.tsx Mark, .mark-trace).</summary>
 public sealed class MarkView : Viewbox
 {
-    private const string Trace = "M5 19h6l3-9 4 14 3-8h6";
+    private static readonly Geometry Trace = Palette.Frozen(Geometry.Parse("M5 19h6l3-9 4 14 3-8h6"));
+    private static readonly Brush TraceBrush = Palette.Frozen(new LinearGradientBrush(Palette.Frames, Palette.Gpu, new Point(0, 0), new Point(1, 1)));
 
     public MarkView()
     {
         var canvas = new Canvas { Width = 32, Height = 32 };
         canvas.Children.Add(new Rectangle { Width = 32, Height = 32, RadiusX = 9, RadiusY = 9, Fill = Palette.Brush(Palette.Hex("#15151b")), Stroke = Palette.Brush(Palette.Hex("#2a2a34")), StrokeThickness = 1 });
         canvas.Children.Add(Line(Palette.Brush(Palette.Hex("#2a3550")), 2.6));
-        var grad = Palette.Frozen(new LinearGradientBrush(Palette.Frames, Palette.Gpu, new Point(0, 0), new Point(1, 1)));
         // drop-shadow(0 0 3px #5b9cff) as a soft wider copy of the moving trace
         var glow = Line(Palette.Brush(Palette.Frames, 0.35), 5.5);
-        var trace = Line(grad, 2.6);
+        var trace = Line(TraceBrush, 2.6);
         canvas.Children.Add(glow); canvas.Children.Add(trace);
-        Animate(glow); Animate(trace);
-        Motion.HzChanged += () => { Animate(glow); Animate(trace); };
+        Motion.WhileSeen(this, () => { Animate(glow); Animate(trace); });
         Child = canvas;
         Stretch = Stretch.Uniform;
     }
 
     private static Path Line(Brush b, double w) => new()
     {
-        Data = Geometry.Parse(Trace), Stroke = b, StrokeThickness = w, Fill = null,
+        Data = Trace, Stroke = b, StrokeThickness = w, Fill = null,
         StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round, StrokeLineJoin = PenLineJoin.Round,
     };
 
-    /// <summary>stroke-dasharray 18 86, offset 104 → 0 every 2.4 s (WPF dashes are in units of the stroke width).</summary>
-    private static void Animate(Path p)
+    /// <summary>stroke-dasharray 18 86, offset 104 → 0 every 2.4 s (WPF dashes are in units of the stroke width). Unseen
+    /// it stops, and without animations the whole trace is drawn, still.</summary>
+    private void Animate(Path p)
     {
+        if (!IsVisible || Motion.Still)
+        {
+            p.BeginAnimation(Shape.StrokeDashOffsetProperty, null);
+            p.StrokeDashArray = null;
+            return;
+        }
         var w = p.StrokeThickness;
         p.StrokeDashArray = [18 / w, 86 / w];
         p.StrokeDashCap = PenLineCap.Round;
@@ -665,11 +690,18 @@ public sealed class StatusPill : Border
         Storyboard.SetTarget(sy, _ring); Storyboard.SetTargetProperty(sy, new PropertyPath("RenderTransform.ScaleY"));
         Storyboard.SetTarget(fade, _ring); Storyboard.SetTargetProperty(fade, new PropertyPath("Stroke.Color"));
         _ripple.Children.Add(sx); _ripple.Children.Add(sy); _ripple.Children.Add(fade);
-        Motion.Rate(_ripple);
-        Motion.HzChanged += () => { Motion.Rate(_ripple); if (_rippling) _ripple.Begin(); };
+        Motion.WhileSeen(this, Restart);
     }
 
-    private bool _rippling;
+    private bool _rippling, _running; // asked for, and running (only while seen and things may move)
+
+    private void Restart()
+    {
+        if (_running) _ripple.Stop();
+        _running = _rippling && IsVisible && !Motion.Still;
+        if (_running) Motion.Rate(_ripple).Begin();
+    }
+
     private readonly SolidColorBrush _ringBrush = new(Colors.Transparent);
     private readonly ColorAnimation _fade;
 
@@ -683,13 +715,13 @@ public sealed class StatusPill : Border
         if (ripple != _rippling)
         {
             _rippling = ripple;
-            if (ripple) _ripple.Begin(); else _ripple.Stop();
+            Restart();
         }
         if (text is null || text == _shown) { _shown = text; return; }
         _text.Text = text.ToUpper(Palette.Es); _text.Foreground = Palette.Brush(c);
         _dot.Fill = Palette.Brush(c);
         _fade.From = Palette.A(c, 0.9); _fade.To = Palette.A(c, 0);
-        if (_rippling) _ripple.Begin(); // pick up the new colour
+        if (_running) Restart(); // pick up the new colour
         Background = Palette.Brush(c, 0.12); BorderBrush = Palette.Brush(c, 0.30);
         _shown = text;
     }

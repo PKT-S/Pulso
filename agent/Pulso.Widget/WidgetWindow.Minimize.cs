@@ -59,12 +59,22 @@ public sealed partial class WidgetWindow
             Tr("to the tray");
             _tray = true;
             Hide();
+            Seen(false);
             return;
         }
         Tr("minimize");
         _minimized = true;
         TaskbarButton();
         WindowState = WindowState.Minimized;
+        Seen(false);
+    }
+
+    /// <summary>Put away, nothing moves and the agent is asked once a second: enough for the alerts and the end of a
+    /// session, and for the readings to be up to date when it comes back.</summary>
+    private void Seen(bool on)
+    {
+        Motion.SetAway(!on);
+        if (_client is { } c) c.Away = !on;
     }
 
     /// <summary>Back from the taskbar or the hidden icons (also when Pulso is opened again from the Start menu).</summary>
@@ -75,6 +85,7 @@ public sealed partial class WidgetWindow
         Tr("back from the tray");
         _tray = false;
         RemoveTrayIcon();
+        Seen(true);
         ShowActivated = _interactive; // a widget never takes the focus; a page does
         Show();
         Returned();
@@ -88,6 +99,7 @@ public sealed partial class WidgetWindow
         if (!_minimized) return;
         Tr("restored");
         _minimized = false;
+        Seen(true);
         TaskbarButton();
         Returned();
     }
