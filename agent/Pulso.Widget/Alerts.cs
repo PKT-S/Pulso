@@ -32,7 +32,8 @@ public sealed class Alerts
         if (s.Game is null || s.Background) { _since.Clear(); _pings.Clear(); _stutters.Clear(); _lastEvent = s.LastEventId; return null; }
 
         // a run of stutters: six or more within 30 seconds
-        if (_lastEvent >= 0 && s.LastEventId != _lastEvent && s.LastEventId > 0) _stutters.Enqueue(now);
+        if (_lastEvent >= 0 && s.LastEventId != _lastEvent && s.LastEventId > 0)
+            for (var n = NewStutters(s); n > 0; n--) _stutters.Enqueue(now);
         _lastEvent = s.LastEventId;
         while (_stutters.Count > 0 && now - _stutters.Peek() > 30) _stutters.Dequeue();
 
@@ -40,7 +41,7 @@ public sealed class Alerts
         var raw = s.Raw;
         var net = raw.Is() ? raw.O("net") : default;
         double? inet = net.ValueKind == System.Text.Json.JsonValueKind.Object ? net.N("internetPing") ?? s.Ping : s.Ping;
-        if (inet is { } p && now - _lastPingT >= 1) { _pings.Enqueue((now, p)); _lastPingT = now; }
+        if (inet is { } p && now - _lastPingT >= 0.9) { _pings.Enqueue((now, p)); _lastPingT = now; }
         while (_pings.Count > 0 && now - _pings.Peek().T > 60) _pings.Dequeue();
         double? usual = _pings.Count >= 20 ? _pings.Select(x => x.Ping).OrderBy(x => x).ElementAt(_pings.Count / 2) : null;
 
@@ -68,6 +69,10 @@ public sealed class Alerts
                 "Windows está componiendo el juego" + (s.Over is { } o ? $" ({Diagnosis.OverlayName(o)} se puso encima)" : " (algo encima)") +
                 ": da más tirones. Alt+Tab dos veces suele arreglarlo", Palette.Warn), cooldown: 600);
     }
+
+    /// <summary>Stutters since the last message: put away, the widget hears from the agent once a second, and several may
+    /// come in one message (their ids only grow; they start over with the agent, and then it is one).</summary>
+    private int NewStutters(Snapshot s) => Math.Max(1, s.Raw.A("events").Count(e => e.N("id") > _lastEvent));
 
     /// <summary>The alert when its condition has held for <paramref name="seconds"/> and it was not said in the last two minutes.</summary>
     private Alert? Hold(string key, bool on, double seconds, double now, Func<Alert> make, double cooldown = Cooldown)

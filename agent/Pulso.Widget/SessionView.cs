@@ -90,7 +90,7 @@ public sealed class SessionView : Page
         _boxWin.Changed += v => _boxChart.Window(v);
         _drv = NewCard(Palette.Disk, "Drivers");
         _prog = NewCard(Palette.Cpu, "Otros programas");
-        _play.Tick += (_, _) => { if (_d is null || _pos >= _d.N - 1) { Stop(); return; } SetPos(_pos + 1); };
+        _play.Tick += (_, _) => { if (Motion.Away) return; if (_d is null || _pos >= _d.N - 1) { Stop(); return; } SetPos(_pos + 1); };
         _scrub.Changed += i => { Stop(); SetPos(i, fromScrub: true); };
         foreach (var c in new[] { _fps, _temp, _mem, _ping }) c.Seek += t => { Stop(); if (_d is not null) SetPos(_d.IndexAt(t)); };
         Unloaded += (_, _) => _play.Stop();

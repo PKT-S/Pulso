@@ -2,6 +2,7 @@ using System.Runtime.InteropServices;
 using System.Security.Principal;
 using System.Text.RegularExpressions;
 using LibreHardwareMonitor.Hardware;
+using LibreHardwareMonitor.Hardware.Gpu;
 using Microsoft.Win32;
 
 namespace Pulso.Agent.Sensors;
@@ -19,8 +20,10 @@ public sealed partial class HardwareMonitor : IDisposable
     /// without the fan headers instead of stopping.</summary>
     private bool _boardOff;
     private readonly Nvml _nvml = new();
+    /// <summary>The graphics card Pulso shows (see <see cref="SelectGpu"/>), or null without any.</summary>
+    private IHardware? _gpu;
 
-    /// <summary>How the NVIDIA card is connected (PCIe, Resizable BAR), or null without NVML.</summary>
+    /// <summary>How the card shown is connected (PCIe, Resizable BAR), or null if it is not NVIDIA's or without NVML.</summary>
     public Nvml.GpuBus? GpuBus() => _nvml.Bus();
     private readonly object _lock = new();
 
@@ -49,6 +52,7 @@ public sealed partial class HardwareMonitor : IDisposable
         // The motherboard only for its fan and pump headers (SuperIO, through the same PawnIO driver as the CPU sensors).
         // Read only: Pulso never sets a fan's speed.
         _computer = Open(board: true);
+        SelectGpu();
     }
 
     private Computer Open(bool board)
@@ -82,11 +86,69 @@ public sealed partial class HardwareMonitor : IDisposable
         if (now - _pawnChecked < 15_000) return;
         _pawnChecked = now;
         if (!HasPawnIo()) return;
-        PawnIoInstalled = true;
         _log?.LogInformation("PawnIO instalado: se vuelven a abrir los sensores");
+        // the card of the sensors about to close is never read again, even if opening them afresh fails
+        _gpu = null;
+        _nvml.Use(null);
         try { _computer.Close(); } catch (Exception e) { _log?.LogWarning("Cerrar los sensores: {Message}", e.Message); }
         _boardOff = false;
         _computer = Open(board: true);
+        SelectGpu();
+        PawnIoInstalled = true; // only once open: if it fails, it is tried again in 15 s
+    }
+
+    private static GpuVendor? VendorOf(IHardware hw) => hw.HardwareType switch
+    {
+        HardwareType.GpuNvidia => GpuVendor.Nvidia,
+        HardwareType.GpuAmd => GpuVendor.Amd,
+        HardwareType.GpuIntel => GpuVendor.Intel,
+        _ => null,
+    };
+
+    /// <summary>
+    /// Chooses the graphics card to read, once each time the sensors are opened: the user's (Options.Gpu) or the dedicated
+    /// one with the most memory (<see cref="GpuSelector"/>). It uses what each card already said when it was opened and
+    /// never updates them: reading a card that is not shown can kill the agent (see <see cref="Read"/>).
+    /// </summary>
+    private void SelectGpu()
+    {
+        var gpus = _computer.Hardware.Where(h => VendorOf(h) is not null).ToList();
+        var nvidia = gpus.Where(h => VendorOf(h) == GpuVendor.Nvidia).Select(h => (Hw: h, Pnp: PnpId(h))).ToList();
+        // Two cards of the same model may both get the path of one of them: then the bus it leads to proves nothing.
+        var cards = nvidia.ToDictionary(n => n.Hw, n => Nvml.Match(n.Hw.Name, n.Pnp,
+            nvidia.Count(o => o.Pnp == n.Pnp) == 1 ? BusOf(n.Pnp) : null, _nvml.Cards, soleNvidia: nvidia.Count == 1));
+        int? CardOf(IHardware h) => cards.GetValueOrDefault(h);
+
+        var candidates = gpus.Select(h => new GpuCandidate(VendorOf(h)!.Value, h.Name, h.Identifier.ToString(),
+            (CardOf(h) is { } c ? _nvml.Cards[c].VramMb : null) ?? Val(h, SensorType.SmallData, "GPU Memory Total", "D3D Dedicated Memory Total"))).ToList();
+        var pick = GpuSelector.Pick(candidates, Options.Gpu);
+        _gpu = pick is { } p ? gpus[p] : null;
+        _nvml.Use(_gpu is null ? null : CardOf(_gpu));
+        GpuDriver.Prefer(_gpu is null ? null : VendorOf(_gpu));
+
+        if (pick is not { } chosen) return;
+        if (Options.Gpu is { } wanted && GpuSelector.MatchTier(candidates[chosen], wanted) == 0)
+            _log?.LogWarning("Ninguna gráfica coincide con «{Wanted}»: la elige Pulso", wanted);
+        _log?.LogInformation("Gráfica: {Name} (de {All})", GpuSelector.Normalize(candidates[chosen].Name),
+            string.Join("; ", candidates.Select(c => $"{GpuSelector.Normalize(c.Name)} [{GpuSelector.Normalize(c.Identifier)}] {(c.VramMb is { } mb ? $"{mb:0} MB" : "memoria desconocida")}")));
+    }
+
+    /// <summary>The card's device path in Windows (PCI\VEN_10DE&amp;DEV_…), or null if it is not known.</summary>
+    private static string? PnpId(IHardware hw)
+    {
+        try { return (hw as GenericGpu)?.DeviceId; }
+        catch { return null; } // read from the driver: without it, the name decides
+    }
+
+    private static int? BusOf(string? pnpId)
+    {
+        if (string.IsNullOrEmpty(pnpId)) return null;
+        try
+        {
+            using var key = Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Enum\" + pnpId);
+            return GpuSelector.BusOf(key?.GetValue("LocationInformation") as string);
+        }
+        catch (Exception e) when (e is System.Security.SecurityException or UnauthorizedAccessException or IOException or ArgumentException) { return null; }
     }
 
     public HwReading Read()
@@ -97,14 +159,12 @@ public sealed partial class HardwareMonitor : IDisposable
             var gpu = new GpuInfo();
             var cpu = new CpuInfo();
             var ram = new RamInfo();
-            // Only the GPU Pulso shows is read: the discrete NVIDIA card over an integrated one. Reading the others is not
+            // Only the GPU Pulso shows is read (SelectGpu). Reading the others is not
             // only wasted, it can kill the agent: on 2026-12-17 LibreHardwareMonitor's AMD reader crashed with an
             // AccessViolationException on a 7950X3D's integrated Radeon, which .NET cannot catch.
-            var gpus = _computer.Hardware.Where(h => h.HardwareType is HardwareType.GpuNvidia or HardwareType.GpuAmd or HardwareType.GpuIntel).ToList();
-            var bestGpu = gpus.FirstOrDefault(h => h.HardwareType == HardwareType.GpuNvidia) ?? gpus.FirstOrDefault();
             foreach (var hw in _computer.Hardware)
             {
-                if (gpus.Contains(hw) && hw != bestGpu) continue;
+                if (VendorOf(hw) is not null && hw != _gpu) continue;
                 if (hw.HardwareType == HardwareType.Motherboard)
                 {
                     if (_boardOff) continue;
@@ -124,11 +184,11 @@ public sealed partial class HardwareMonitor : IDisposable
                     case HardwareType.Memory when !hw.Name.Contains("Virtual", StringComparison.OrdinalIgnoreCase): ReadMemory(hw, ram); break;
                 }
             }
-            if (bestGpu is not null) ReadGpu(bestGpu, gpu);
+            if (_gpu is not null) ReadGpu(_gpu, gpu);
             if (cpu.Clock is { } ck) _cpuClockSeen = Math.Max(_cpuClockSeen, ck);
             cpu.ClockMax = BoostMhz(cpu.Name) ?? (_cpuClockSeen > 0 ? _cpuClockSeen : null);
-            if (bestGpu?.HardwareType == HardwareType.GpuNvidia) _nvml.Fill(gpu);
-            else if (bestGpu is not null) gpu.Driver = GpuDriver.Current();
+            if (_gpu?.HardwareType == HardwareType.GpuNvidia) _nvml.Fill(gpu);
+            else if (_gpu is not null) gpu.Driver = GpuDriver.Current();
             return new HwReading(gpu, cpu, ram);
         }
     }
@@ -234,7 +294,7 @@ public sealed partial class HardwareMonitor : IDisposable
 
     private static void ReadGpu(IHardware hw, GpuInfo gpu)
     {
-        gpu.Name = hw.Name.Replace("NVIDIA GeForce ", "").Replace("AMD Radeon ", "Radeon ");
+        gpu.Name = hw.Name?.Replace("NVIDIA GeForce ", "").Replace("AMD Radeon ", "Radeon ");
         gpu.Temp = Val(hw, SensorType.Temperature, "GPU Core");
         gpu.Hotspot = Val(hw, SensorType.Temperature, "GPU Hot Spot");
         gpu.Load = Val(hw, SensorType.Load, "GPU Core");

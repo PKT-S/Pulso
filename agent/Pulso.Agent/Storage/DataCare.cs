@@ -5,9 +5,13 @@ namespace Pulso.Agent.Storage;
 /// keeps each session's figures, stutters and causes (everything «Análisis» uses) and removes its second-by-second
 /// samples and frame times, which are most of the size: those sessions can no longer be replayed.
 /// </summary>
-public sealed class DataCare(Db db)
+public sealed class DataCare(Db db, ILogger<DataCare>? log = null)
 {
     public sealed record Info(long Bytes, int Sessions, long? OldestMs, int Old, long OldBytes);
+
+    private static readonly TimeSpan CompactRetry = TimeSpan.FromMinutes(5);
+    private readonly object _trim = new(), _copy = new(); // one of each at a time
+    private int _compacting;
 
     private static long Size(string f) { try { return new FileInfo(f).Length; } catch { return 0; } }
 
@@ -16,7 +20,7 @@ public sealed class DataCare(Db db)
     public Info Read(int months)
     {
         var cut = Cutoff(months);
-        var bytes = Size(Db.File) + Size(Db.File + "-wal");
+        var bytes = Size(db.FilePath) + Size(db.FilePath + "-wal");
         var (n, oldest) = db.Query("SELECT COUNT(*), MIN(start_ms) FROM sessions WHERE end_ms IS NOT NULL",
             r => (r.GetInt32(0), r.IsDBNull(1) ? (long?)null : r.GetInt64(1)))[0];
         var old = db.Query("SELECT COUNT(*) FROM sessions WHERE end_ms IS NOT NULL AND start_ms < $c AND trimmed IS NULL", r => r.GetInt32(0), ("$c", cut))[0];
@@ -30,35 +34,65 @@ public sealed class DataCare(Db db)
     internal static long Cutoff(int months) => DateTimeOffset.UtcNow.AddMonths(-Math.Clamp(months, 1, 120)).ToUnixTimeMilliseconds();
 
     /// <summary>Removes the detail of the sessions older than <paramref name="months"/> and compacts the file. Returns the
-    /// sessions slimmed and the bytes freed.</summary>
+    /// sessions slimmed and the bytes freed. A game that starts meanwhile waits at most for the step under way (one
+    /// session): those left are slimmed the next time, and the compaction is tried again once nobody plays.</summary>
     public (int Sessions, long Freed) Trim(int months)
     {
-        var cut = Cutoff(months);
-        var before = Size(Db.File) + Size(Db.File + "-wal");
-        var ids = db.Query("SELECT id FROM sessions WHERE end_ms IS NOT NULL AND start_ms < $c AND trimmed IS NULL", r => r.GetInt64(0), ("$c", cut));
-        if (ids.Count == 0) return (0, 0);
-        db.Batch(exec =>
+        lock (_trim)
         {
+            var before = db.Pages().Used;
+            var ids = db.Query("SELECT id FROM sessions WHERE end_ms IS NOT NULL AND start_ms < $c AND trimmed IS NULL", r => r.GetInt64(0), ("$c", Cutoff(months)));
+            var done = 0;
             foreach (var id in ids)
             {
-                exec("DELETE FROM samples WHERE session_id=$id", [("$id", id)]);
-                exec("DELETE FROM frame_chunks WHERE session_id=$id", [("$id", id)]);
-                exec("UPDATE events SET box = NULL WHERE session_id=$id", [("$id", id)]);
-                exec("UPDATE sessions SET trimmed = 1 WHERE id=$id", [("$id", id)]);
+                if (db.MaintenancePaused) break;
+                // each on its own, so that no other write waits for all of them
+                db.Batch(exec =>
+                {
+                    exec("DELETE FROM samples WHERE session_id=$id", [("$id", id)]);
+                    exec("DELETE FROM frame_chunks WHERE session_id=$id", [("$id", id)]);
+                    exec("UPDATE events SET box = NULL WHERE session_id=$id", [("$id", id)]);
+                    exec("UPDATE sessions SET trimmed = 1 WHERE id=$id", [("$id", id)]);
+                });
+                done++;
             }
+            if (done == 0) return (0, 0);
+            var freed = Math.Max(0, before - db.Pages().Used);
+            // the sessions are slimmed already, whatever becomes of the compaction
+            try { if (!db.Compact()) CompactLater(); }
+            catch (Exception e) { log?.LogWarning(e, "compaction failed"); }
+            return (done, freed);
+        }
+    }
+
+    /// <summary>Compacts when nothing is being recorded. If the agent closes before, the free space stays in the file,
+    /// which uses it for the next sessions.</summary>
+    private void CompactLater()
+    {
+        if (Interlocked.Exchange(ref _compacting, 1) == 1) return;
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                do await Task.Delay(CompactRetry); while (!db.Compact());
+            }
+            catch (Exception e) { log?.LogWarning(e, "compaction failed"); }
+            finally { Volatile.Write(ref _compacting, 0); }
         });
-        db.Exec("PRAGMA wal_checkpoint(TRUNCATE)");
-        db.Exec("VACUUM");
-        var after = Size(Db.File) + Size(Db.File + "-wal");
-        return (ids.Count, Math.Max(0, before - after));
     }
 
     /// <summary>A consistent copy of the database in the data folder (only administrators can read it there), to be
     /// sent to the widget and deleted as it is read.</summary>
     public string Copy()
     {
-        var file = Path.Combine(Db.Folder, $"copia-{Guid.NewGuid():N}.db");
-        db.Exec("VACUUM INTO $f", ("$f", file));
+        var file = Path.Combine(Path.GetDirectoryName(db.FilePath)!, $"copia-{Guid.NewGuid():N}.db");
+        try { lock (_copy) db.CopyTo(file); }
+        catch
+        {
+            // half a copy (a full disk) is of no use to anyone
+            try { File.Delete(file); } catch (Exception e) { log?.LogWarning(e, "half a copy not deleted"); }
+            throw;
+        }
         return file;
     }
 }

@@ -43,7 +43,7 @@ builder.WebHost.ConfigureKestrel(k =>
     k.AddServerHeader = false;
 });
 builder.Logging.SetMinimumLevel(LogLevel.Information).AddFilter("Microsoft", LogLevel.Warning);
-builder.Logging.AddProvider(new FileLoggerProvider());
+builder.Services.AddSingleton<ILoggerProvider>(_ => new FileLoggerProvider()); // made by the container, so it is closed at the end
 
 builder.Services.AddSingleton<Db>();
 builder.Services.AddSingleton<HardwareMonitor>();
@@ -139,7 +139,8 @@ app.MapPost("/api/sessions/{id:long}/note", async (long id, HttpContext ctx, Db 
 });
 
 // «Tus datos»: the database's size, a copy of it streamed to the widget (which saves it in your Documents), and slimming
-// the sessions older than N months. Both heavy ones wait for no game to be recorded: they hold the database meanwhile.
+// the sessions older than N months. Neither heavy one is started with a game being recorded, for the disk's sake; a game
+// that starts meanwhile does not wait for them to end (the copy only reads, and slimming gives way to it).
 app.MapGet("/api/data", (int? months, DataCare care) => Results.Ok(care.Read(months ?? 6)));
 app.MapPost("/api/data/copy", (HttpContext ctx, DataCare care, SessionRecorder rec) =>
 {

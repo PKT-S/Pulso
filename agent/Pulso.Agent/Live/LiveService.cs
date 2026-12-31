@@ -41,6 +41,10 @@ public sealed partial class LiveService : BackgroundService
     private (double Ram, double Cpu) _self;
     private FrameHub.Stats? _stats;
     private double? _dpcLong;
+    private volatile bool _memOk; // also read on PresentMon's thread (OnStutter)
+    private bool _diskOk;
+    private readonly StepGuard _guard;
+    private int _tick;
 
     // Game state
     private int _candidatePid;
@@ -65,38 +69,43 @@ public sealed partial class LiveService : BackgroundService
         _hub.Stutter += OnStutter;
         _hub.ModeChanged += OnModeChanged;
         _hooks = new Games.Overlays(log);
+        _guard = new StepGuard(log);
     }
 
     public LiveSnapshot Current => Volatile.Read(ref _current);
 
     protected override async Task ExecuteAsync(CancellationToken ct)
     {
-        try { _rec.RecoverOpenSessions(); } catch (Exception e) { _log.LogWarning(e, "recovery failed"); }
+        _guard.Always("session recovery", _rec.RecoverOpenSessions);
         _hooks.Start();
         using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(100));
-        var tick = 0;
         while (!ct.IsCancellationRequested)
         {
-            try
-            {
-                if (tick % 10 == 0) Slow();
-                // Other programs' CPU, ~3 times a second while a game is tracked (for the stutters' "who was busy").
-                if (tick % 3 == 0 && _hub.TrackedPid != 0)
-                    using (AgentActivity.Time(AgentActivity.Scan)) _procs.Scan(_hub.TrackedPid);
-                tick++;
-                FinishStutters(false);
-                _stats = _hub.TrackedPid != 0 ? _hub.Compute() : null;
-                Publish();
-            }
+            // each step has its own guard: this one is only the net under them
+            try { Tick(); }
             catch (Exception e) { _log.LogWarning(e, "live tick failed"); }
             try { await timer.WaitForNextTickAsync(ct); } catch (OperationCanceledException) { break; }
         }
-        EndSession();
-        _history.Flush();
-        _hooks.Dispose();
-        _gpuEngines.Dispose();
-        _exp.Dispose();
-        _dpc.Stop();
+        _guard.Always("session end", EndSession);
+        _guard.Always("history flush", _history.Flush);
+        _guard.Always("overlays stop", _hooks.Dispose);
+        _guard.Always("GPU counters stop", _gpuEngines.Dispose);
+        _guard.Always("experiment stop", _exp.Dispose);
+        _guard.Always("driver trace stop", _dpc.Stop);
+    }
+
+    /// <summary>One beat (100 ms). A step that fails leaves its own figures empty; the others run and it is published.</summary>
+    internal void Tick()
+    {
+        // counted before anything runs: a failure never leaves the once-a-second steps repeating every 100 ms
+        var tick = _tick++;
+        if (tick % 10 == 0) Slow();
+        // Other programs' CPU, ~3 times a second while a game is tracked (for the stutters' "who was busy").
+        if (tick % 3 == 0 && _hub.TrackedPid != 0)
+            _guard.Sensor("program CPU scan", () => { using (AgentActivity.Time(AgentActivity.Scan)) _procs.Scan(_hub.TrackedPid); });
+        _guard.Always("stutter analysis", () => FinishStutters(false));
+        if (!_guard.Always("frame statistics", () => _stats = _hub.TrackedPid != 0 ? _hub.Compute() : null)) _stats = null;
+        _guard.Always("publish", Publish);
     }
 
     /// <summary>Saves the pending stutters and the session's driver and program totals, then closes the session.</summary>
@@ -114,55 +123,74 @@ public sealed partial class LiveService : BackgroundService
         _exp.Tick(false);
     }
 
+    /// <summary>
+    /// The once-a-second steps, each on its own. A sensor that fails shows nothing (never its last value as if it were
+    /// current) and is tried less often while it goes on failing; detection and recording are tried every second.
+    /// </summary>
     private void Slow()
     {
-        _exp.Tick(_rec.Active);
+        _guard.Always("experiment", () => _exp.Tick(_rec.Active));
         var paused = _exp.PauseSensors;
         _disk.PauseSmart = paused;
         // In the experiment's "sensors paused" blocks the last reading stays on screen and nothing new is read.
-        if (!paused || _reading is null)
-            using (AgentActivity.Time(AgentActivity.Sensors)) _reading = _hw.Read();
-        if (_reading is { } rd) FillCcds(rd.Cpu);
-        _self = _procs.Self();
+        if ((!paused || _reading is null) && !_guard.Sensor("hardware sensors", ReadHardware)) _reading = null;
+        if (_reading is { } rd) _guard.Sensor("CCD load", () => FillCcds(rd.Cpu));
+        if (!_guard.Sensor("own use", () => _self = _procs.Self())) _self = default;
         // the other programs' share of the graphics card, while a game runs
         if (_hub.TrackedPid != 0)
-            using (AgentActivity.Time(AgentActivity.Scan)) _procs.Gpu(_gpuEngines.Read(), _hub.TrackedPid);
-        Detect();
-        try { _mem.Sample(_hub.TrackedPid, _reading?.Ram.Used); } catch (Exception e) { _log.LogDebug(e, "memory sample failed"); }
+            _guard.Sensor("program GPU use", () => { using (AgentActivity.Time(AgentActivity.Scan)) _procs.Gpu(_gpuEngines.Read(), _hub.TrackedPid); });
+        _guard.Always("game detection", Detect);
+        _memOk = _guard.Sensor("memory", () => _mem.Sample(_hub.TrackedPid, _reading?.Ram.Used));
         // every metric of the live view, once a second, for the detail pages' periods (1 min to 24 h), with the longest
         // driver DPC/ISR of the second (measured only while a game runs) and every program's CPU
-        var now = System.Diagnostics.Stopwatch.GetTimestamp();
-        _dpcLong = _dpc.Window(now - System.Diagnostics.Stopwatch.Frequency, now)?.LongestMs;
-        try { _history.Add(Current, _hub.WindowClean, _dpcLong); } catch (Exception e) { _log.LogDebug(e, "history sample failed"); }
-        try { using (AgentActivity.Time(AgentActivity.Scan)) _procLog.Second(); } catch (Exception e) { _log.LogDebug(e, "program CPU sample failed"); }
+        if (!_guard.Sensor("driver DPC/ISR", ReadDpc)) _dpcLong = null;
+        _guard.Always("history sample", () => _history.Add(Current, _hub.WindowClean, _dpcLong));
+        _guard.Sensor("program log", () => { using (AgentActivity.Time(AgentActivity.Scan)) _procLog.Second(); });
         // network lags, with what was going on and where they came from
-        try
+        _guard.Always("network lags", () =>
         {
             var cur = Current;
             _netLags.Second(cur.Net, cur.Cpu.Cores.Length > 0 ? cur.Cpu.Cores.Average() : null, cur.Game, _net.TakeTraffic());
-        }
-        catch (Exception e) { _log.LogDebug(e, "network lag check failed"); }
-        try { _disk.Sample(_hub.TrackedPid); } catch (Exception e) { _log.LogDebug(e, "disk sample failed"); }
-
-        if (_rec.Active)
-        {
-            var s = _stats;
-            var r = _reading;
-            var m = _mem.Current;
-            if (paused) r = null; // nothing measured: no stale values in the recording
-            var (sp, ip) = _net.Pings;
-            // Out of the game (alt-tab, the Start menu…) the second is marked and its FPS, frametime and lows are not kept;
-            // back in it, they are again once the live window (emptied meanwhile) has a second of the game's frames.
-            var away = !_hub.Focused;
-            if (!_hub.WindowClean) s = null;
-            _rec.Sample(s?.Fps, s?.Frametime, s?.Low1, r?.Gpu.Temp, r?.Cpu.Temp, r?.Gpu.Load, r?.Gpu.Power, _net.CurrentPing, _net.Server?.ToString(),
-                m.Game?.Gb, m.Game?.HardFaults, m.Used, r?.Cpu.CcdLoad, r?.Cpu.OtherParked, r?.Cpu.GameCcd, _exp.Condition, s?.PcLatency, sp, ip, away,
-                new SessionRecorder.Hw(HwLimits.GpuLimit(r?.Gpu.Limit), HwLimits.Bound(s?.Fps, s?.Frametime, s?.GpuBusy, r?.Gpu.Load),
-                    r is { Cpu.Cores.Length: > 0 } ? r.Cpu.Cores.Max() : null, r?.Cpu.Clock, r?.Gpu.Clock, _dpcLong,
-                    m.Commit, m.CommitLimit, m.HardFaults, m.PageFiles.Count > 0 ? m.PageFiles.Sum(f => f.Used) : null,
-                    _disk.Current?.Busy, _disk.Current?.Latency, _disk.Current?.Queue, _disk.Current?.Temp, _disk.Current?.Read, r?.Cpu.Power));
-        }
+        });
+        _diskOk = _guard.Sensor("disk", () => _disk.Sample(_hub.TrackedPid));
+        if (_rec.Active) _guard.Always("session sample", () => RecordSample(paused));
     }
+
+    private void ReadHardware()
+    {
+        using (AgentActivity.Time(AgentActivity.Sensors)) _reading = _hw.Read();
+    }
+
+    private void ReadDpc()
+    {
+        var now = System.Diagnostics.Stopwatch.GetTimestamp();
+        _dpcLong = _dpc.Window(now - System.Diagnostics.Stopwatch.Frequency, now)?.LongestMs;
+    }
+
+    /// <summary>This second of the session being recorded.</summary>
+    private void RecordSample(bool paused)
+    {
+        var s = _stats;
+        var r = _reading;
+        var m = Ram;
+        var d = Disk;
+        if (paused) r = null; // nothing measured: no stale values in the recording
+        var (sp, ip) = _net.Pings;
+        // Out of the game (alt-tab, the Start menu…) the second is marked and its FPS, frametime and lows are not kept;
+        // back in it, they are again once the live window (emptied meanwhile) has a second of the game's frames.
+        var away = !_hub.Focused;
+        if (!_hub.WindowClean) s = null;
+        _rec.Sample(s?.Fps, s?.Frametime, s?.Low1, r?.Gpu.Temp, r?.Cpu.Temp, r?.Gpu.Load, r?.Gpu.Power, _net.CurrentPing, _net.Server?.ToString(),
+            m.Game?.Gb, m.Game?.HardFaults, m.Used, r?.Cpu.CcdLoad, r?.Cpu.OtherParked, r?.Cpu.GameCcd, _exp.Condition, s?.PcLatency, sp, ip, away,
+            new SessionRecorder.Hw(HwLimits.GpuLimit(r?.Gpu.Limit), HwLimits.Bound(s?.Fps, s?.Frametime, s?.GpuBusy, r?.Gpu.Load),
+                r is { Cpu.Cores.Length: > 0 } ? r.Cpu.Cores.Max() : null, r?.Cpu.Clock, r?.Gpu.Clock, _dpcLong,
+                m.Commit, m.CommitLimit, m.HardFaults, m.PageFiles.Count > 0 ? m.PageFiles.Sum(f => f.Used) : null,
+                d?.Busy, d?.Latency, d?.Queue, d?.Temp, d?.Read, r?.Cpu.Power));
+    }
+
+    /// <summary>The RAM and the disk as last read; empty while their reading fails.</summary>
+    private RamInfo Ram => _memOk ? _mem.Current : new RamInfo();
+    private DiskInfo? Disk => _diskOk ? _disk.Current : null;
 
     /// <summary>
     /// Per-CCD load, how much of the CCD without V-Cache Windows has parked, and from both, which CCD the game is on.
@@ -227,9 +255,10 @@ public sealed partial class LiveService : BackgroundService
             }
             else if (now - _candidateSince >= Confirm)
             {
+                // before taking the game as being recorded: a session that could not be opened is tried again the next second
+                _rec.Start(_gameExe, _gameName, GpuDriver.Current() ?? _reading?.Gpu.Driver);
                 _gamePid = fg;
                 _lastFrames = now;
-                _rec.Start(_gameExe, _gameName, GpuDriver.Current() ?? _reading?.Gpu.Driver);
                 try
                 {
                     var path = Win32.ImagePath(fg);
@@ -292,7 +321,7 @@ public sealed partial class LiveService : BackgroundService
             },
             Fps = Round(s?.Fps, 1), Low1 = Round(s?.Low1, 1), Low01 = Round(s?.Low01, 1), Frametime = Round(s?.Frametime, 3),
             GpuBusy = Round(s?.GpuBusy, 3), Latency = Round(s?.Latency, 2), PcLatency = Round(s?.PcLatency, 1), Pacing = Round(s?.Pacing, 4),
-            Gpu = r?.Gpu ?? new GpuInfo(), Cpu = cpu, Ram = _mem.Current, Disk = _disk.Current, Net = net,
+            Gpu = r?.Gpu ?? new GpuInfo(), Cpu = cpu, Ram = Ram, Disk = Disk, Net = net,
             Agent = new AgentInfo { Ram = _self.Ram, Cpu = _self.Cpu, Elevated = HardwareMonitor.IsElevated, PawnIo = HardwareMonitor.PawnIoInstalled, PresentMon = _pm.Status,
                                     Drivers = _dpc.Status, PreciseTimes = _hub.Last.Precise },
             Experiment = new ExperimentInfo { On = _exp.On, Condition = _exp.Condition, SecondsLeft = _exp.SecondsLeft },
