@@ -182,7 +182,8 @@ se queda ese trozo de pantalla como la barra de tareas: las ventanas maximizadas
 
 - Se graba solo: un juego que lleva 15 s en primer plano a pantalla completa (o listado en
   `%LOCALAPPDATA%\Pulso\games.txt`) abre una sesión; termina cuando cierras el juego. Menos de 2 min se descarta.
-- Datos: `%ProgramData%\Pulso\pulso.db` (SQLite) y `agent.log`, legibles solo por administradores.
+- Datos: `%ProgramData%\Pulso\pulso.db` (SQLite) y `agent.log` (con el anterior, `agent.old.log`; 1 MB cada
+  uno como mucho), legibles solo por administradores.
   Sin administrador (desarrollo) van a `%LOCALAPPDATA%\Pulso`. La primera vez copia la base de datos antigua.
 - Como administrador lee además la temperatura y el consumo de la CPU (driver PawnIO) y detecta el servidor de
   juegos UDP (ETW). Sin administrador esos valores salen como "—".
