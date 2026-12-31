@@ -36,11 +36,11 @@ public sealed partial class LiveService
             _events.Insert(0, ev);
             if (_events.Count > 20) _events.RemoveAt(_events.Count - 1);
         }
-        var mem = _mem.Current;
-        var other = _mem.TopOther;
+        var mem = Ram;
+        var other = mem.TopOther;
         var gpu = _reading?.Gpu;
         var p = new Pending(f, median, id, now, _hub.Last.Precise, _net.CurrentPing, _net.RecentMedian(), _net.Server?.ToString() ?? "1.1.1.1",
-            gpu?.Vram, gpu?.VramTotal, _mem.GameHardFaults, mem.Tight, other is { Gb: >= 1 } o ? $"{o.Name} ocupaba {o.Gb:0.0} GB" : null, mem.Available,
+            gpu?.Vram, gpu?.VramTotal, mem.Game?.HardFaults, mem.Tight, other is { Gb: >= 1 } o ? $"{o.Name} ocupaba {o.Gb:0.0} GB" : null, mem.Available,
             _net.Rate.Down, _net.Rate.Up, _net.Pings.Internet, _net.Usual.Internet);
         lock (_pendLock) { if (_pending.Count < 64) _pending.Add(p); }
     }

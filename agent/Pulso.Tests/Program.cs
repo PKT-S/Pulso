@@ -1,7 +1,11 @@
 using System.IO;
 using System.IO.Compression;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
+using Pulso.Agent;
 using Pulso.Agent.Frames;
 using Pulso.Agent.Games;
+using Pulso.Agent.Live;
 using Pulso.Agent.Sensors;
 using Pulso.Agent.Sessions;
 using Pulso.Agent.Storage;
@@ -710,8 +714,213 @@ Test("Tus datos: aligerar quita el detalle y deja las cifras", () =>
     finally { foreach (var f in new[] { file, file + "-wal", file + "-shm" }) try { File.Delete(f); } catch { } }
 });
 
+// ---------------------------------------------------------------- a failure stays where it happens
+Test("Bucle en vivo: un sensor y la grabación fallan, y todo lo demás sigue y se publica", () =>
+{
+    var file = Path.Combine(Path.GetTempPath(), $"pulso-test-{Guid.NewGuid():N}.db");
+    try
+    {
+        using (var db = new Db(file))
+        {
+            var log = new ListLogger<LiveService>();
+            var rec = new SessionRecorder(db, NullLogger<SessionRecorder>.Instance);
+            var history = new LiveHistory(db);
+            using var mem = new MemoryMonitor(NullLogger<MemoryMonitor>.Instance);
+            using var disk = new DiskMonitor(NullLogger<DiskMonitor>.Instance);
+            using var dpc = new DpcMonitor(NullLogger<DpcMonitor>.Instance);
+            using var exp = new Experiment(NullLogger<Experiment>.Instance);
+            using var procs = new ProcessLog(db);
+            var hub = new FrameHub();
+            using var net = new Pulso.Agent.Net.NetworkMonitor(NullLogger<Pulso.Agent.Net.NetworkMonitor>.Instance);
+            // hardware sensors that throw on every read (never opened, so no driver is touched)
+            var broken = (HardwareMonitor)System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(typeof(HardwareMonitor));
+            using var live = new LiveService(broken, hub, net, rec, new PresentMonReader(hub, NullLogger<PresentMonReader>.Instance), mem, disk,
+                new GameCatalog(db, NullLogger<GameCatalog>.Instance), dpc, exp, history,
+                new Pulso.Agent.Net.NetIncidents(db, NullLogger<Pulso.Agent.Net.NetIncidents>.Instance), procs, log);
+            // and a session whose samples cannot be written
+            rec.Start("t.exe", "T", null);
+            db.Exec("DROP TABLE samples");
+
+            live.Tick();
+            var first = live.Current.Now;
+            True(first > 0, "publica en la primera vuelta aunque fallen los sensores");
+            True(live.Current.Ram.Used > 0, "la RAM, leída después del sensor que falla");
+            True(live.Current.Agent.Ram > 0, "lo que usa Pulso");
+            Eq(null, live.Current.Gpu.Temp, "del sensor que falla, nada");
+            Eq(1, log.Count("hardware sensors"), "un intento de leer los sensores");
+            Eq(1, log.Count("session sample"), "un intento de grabar");
+
+            Thread.Sleep(5);
+            for (var i = 1; i <= 9; i++) live.Tick();
+            True(live.Current.Now > first, "sigue publicando");
+            Eq(1, log.Count("hardware sensors"), "las vueltas de 100 ms no repiten los pasos de cada segundo");
+            Eq(1, log.Count("session sample"), "ni la grabación");
+
+            live.Tick(); // the next second
+            Eq(2, log.Count("session sample"), "al segundo siguiente vuelve a intentar grabar");
+            True(history.Query(60).Avg.ContainsKey("ram_used"), "el historial, detrás de los que fallan, se guarda");
+            True(log.Entries.All(e => e.Error is not null), "cada aviso lleva su excepción");
+        }
+    }
+    finally { foreach (var f in new[] { file, file + "-wal", file + "-shm" }) try { File.Delete(f); } catch { /* still open */ } }
+});
+
+Test("Un sensor que falla se reintenta cada vez menos, y al volver vuelve a cada segundo", () =>
+{
+    var time = new FakeTime();
+    var log = new ListLogger<LiveService>();
+    var guard = new StepGuard(log, time);
+    var fails = true;
+    var tries = new List<int>();
+    var others = 0;
+    for (var s = 0; s < 300; s++, time.Advance(1))
+    {
+        var second = s;
+        var ok = guard.Sensor("sensor", () => { tries.Add(second); if (fails) throw new InvalidOperationException("roto"); });
+        True(!ok, "mientras falla o espera, no hay lectura");
+        True(guard.Always("otro", () => others++), "el otro paso, siempre");
+    }
+    Eq("0,1,3,7,15,31,63,123,183,243", string.Join(",", tries), "el doble cada vez, hasta 60 s");
+    Eq(300, others, "el otro paso, cada segundo");
+    Eq(tries.Count, log.Count("sensor"), "un aviso por intento, no por segundo");
+
+    fails = false; tries.Clear(); log.Entries.Clear();
+    var good = 0;
+    for (var s = 0; s < 10; s++, time.Advance(1)) if (guard.Sensor("sensor", () => tries.Add(s))) good++;
+    Eq(7, good, "desde el siguiente intento, cada segundo");
+    Eq(1, log.Entries.Count, "avisa una vez de que ha vuelto");
+
+    // a step that is never spaced out: tried every time, however often it fails
+    var always = 0;
+    for (var i = 0; i < 5; i++) guard.Always("grabar", () => { always++; throw new IOException("lleno"); });
+    Eq(5, always, "los pasos sin espera se intentan siempre");
+});
+
+// ---------------------------------------------------------------- the log file
+Test("agent.log: rota al pasar del límite mientras se escribe, y guarda el anterior", () =>
+{
+    var dir = Directory.CreateTempSubdirectory("pulso-test-").FullName;
+    try
+    {
+        var path = Path.Combine(dir, "agent.log");
+        const int max = 2000;
+        using var p = new FileLoggerProvider(path, max, new FakeTime());
+        var log = p.CreateLogger("Pulso.Agent.Live.LiveService");
+        for (var i = 0; i < 200; i++)
+        {
+            log.LogInformation("línea {N}", i);
+            True(new FileInfo(path).Length <= max, $"nunca pasa del límite ({new FileInfo(path).Length})");
+        }
+        True(File.ReadAllText(path).Contains("línea 199"), "lo último, en agent.log");
+        True(File.Exists(p.OldPath) && new FileInfo(p.OldPath).Length <= max, "el anterior, también con su límite");
+        Eq(2, Directory.GetFiles(dir).Length, "solo dos archivos");
+        var both = File.ReadAllLines(p.OldPath).Concat(File.ReadAllLines(path)).ToList();
+        for (var i = 0; i < both.Count; i++) True(both[i].EndsWith($"línea {200 - both.Count + i}"), "sin perder ni partir líneas al rotar");
+
+        // something keeps the old one open: it still never grows past the limit
+        using (new FileStream(p.OldPath, FileMode.Open, FileAccess.Read, FileShare.Read))
+        {
+            var before = File.ReadAllLines(path)[0];
+            for (var i = 0; i < 40; i++) log.LogInformation("otra {N}", i);
+            Eq(before, File.ReadAllLines(path)[0], "un bloqueo breve no borra nada");
+            for (var i = 40; i < 200; i++) log.LogInformation("otra {N}", i);
+            True(new FileInfo(path).Length <= 2 * max + 200, "con el anterior bloqueado, como mucho el doble");
+            True(File.ReadAllText(path).Contains("otra 199"), "y sigue escribiendo");
+        }
+        log.LogInformation("libre");
+        log.LogInformation("fin");
+        True(new FileInfo(path).Length <= max, "al soltarlo, vuelve a rotar");
+    }
+    finally { Directory.Delete(dir, true); }
+});
+
+Test("agent.log: un error repetido se agrupa, con su traza, y dice cuántas veces", () =>
+{
+    var dir = Directory.CreateTempSubdirectory("pulso-test-").FullName;
+    try
+    {
+        var path = Path.Combine(dir, "agent.log");
+        var time = new FakeTime();
+        using var p = new FileLoggerProvider(path, 1_000_000, time);
+        var log = p.CreateLogger("Pulso.Agent.Live.LiveService");
+        string Read() => File.ReadAllText(path);
+        int Times(string s) => Read().Split(s).Length - 1;
+        void Fail(string what)
+        {
+            try { try { throw new IOException("disco"); } catch (Exception inner) { throw new InvalidOperationException("sensor roto", inner); } }
+            catch (Exception e) { log.LogWarning(e, "{Step} failed", what); }
+        }
+
+        // 10 a second for 50 s, two of them taking turns
+        for (var i = 0; i < 500; i++, time.Advance(0.1)) { Fail("uno"); Fail("dos"); }
+        Eq(1, Times("uno failed"), "el primero, una vez"); Eq(1, Times("dos failed"), "el segundo, una vez");
+        var text = Read();
+        True(text.Contains("InvalidOperationException: sensor roto"), "tipo y mensaje");
+        True(text.Contains("IOException: disco"), "la excepción de dentro");
+        True(text.Contains("   at "), "la traza");
+
+        // past the minute it is written again, with how many were left out
+        time.Advance(20);
+        Fail("uno");
+        Eq(2, Times("uno failed |"), "vuelve a salir pasado un minuto");
+        Eq(2, Times("499 more times"), "con cuántas veces se repitió cada uno, también el que ya no falla");
+
+        // information is never grouped, and neither are different errors
+        log.LogInformation("hola"); log.LogInformation("hola");
+        Eq(2, Times("hola"), "la información sale siempre");
+        Fail("tres");
+        Eq(1, Times("tres failed"), "un error distinto sale en el momento");
+        log.LogWarning(new InvalidOperationException("sensor roto", new TimeoutException("otra causa")), "{Step} failed", "tres");
+        True(Read().Contains("otra causa"), "el mismo mensaje por otra causa, también");
+        Fail("tres");
+        p.Dispose();
+        True(Read().Contains("1 more time"), "al cerrar no se pierde la cuenta");
+
+        // a step that fails and works by turns does not fill the log either
+        time.Advance(120);
+        var lines = File.ReadAllLines(path).Length;
+        var guard = new StepGuard(log, time);
+        for (var i = 0; i < 500; i++, time.Advance(0.1))
+        {
+            var bad = i % 2 == 0;
+            guard.Always("a ratos", () => { if (bad) throw new IOException("a ratos"); });
+        }
+        Eq(1, Times("a ratos works again"), "la vuelta, agrupada");
+        True(File.ReadAllLines(path).Length - lines < 10, "unas pocas líneas");
+
+        // what could not be written is not taken for written
+        using (new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read)) Fail("cuatro");
+        Fail("cuatro");
+        Eq(1, Times("cuatro failed"), "sale en cuanto se puede escribir");
+    }
+    finally { Directory.Delete(dir, true); }
+});
+
 Console.WriteLine($"{passed} bien, {failed} {(failed == 1 ? "fallo" : "fallos")}");
 return failed;
 
 /// <summary>Changed only to get a build Smart App Control lets run (it judges each new file on its own).</summary>
 internal static class Build { public static readonly int BuildSalt = 42; }
+
+/// <summary>A clock the tests move by hand.</summary>
+internal sealed class FakeTime : TimeProvider
+{
+    private DateTimeOffset _now = new(2026, 12, 1, 20, 0, 0, TimeSpan.Zero);
+    public void Advance(double seconds) => _now += TimeSpan.FromSeconds(seconds);
+    public override DateTimeOffset GetUtcNow() => _now;
+    public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+    public override long GetTimestamp() => _now.UtcTicks;
+}
+
+/// <summary>Keeps what is logged from Information up.</summary>
+internal sealed class ListLogger<T> : ILogger<T>
+{
+    public readonly List<(LogLevel Level, string Text, Exception? Error)> Entries = [];
+    public int Count(string text) => Entries.Count(e => e.Text.Contains(text));
+    public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+    public bool IsEnabled(LogLevel level) => level >= LogLevel.Information;
+    public void Log<TState>(LogLevel level, EventId id, TState state, Exception? e, Func<TState, Exception?, string> fmt)
+    {
+        if (IsEnabled(level)) Entries.Add((level, fmt(state, e), e));
+    }
+}

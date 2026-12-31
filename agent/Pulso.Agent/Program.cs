@@ -43,7 +43,7 @@ builder.WebHost.ConfigureKestrel(k =>
     k.AddServerHeader = false;
 });
 builder.Logging.SetMinimumLevel(LogLevel.Information).AddFilter("Microsoft", LogLevel.Warning);
-builder.Logging.AddProvider(new FileLoggerProvider());
+builder.Services.AddSingleton<ILoggerProvider>(_ => new FileLoggerProvider()); // made by the container, so it is closed at the end
 
 builder.Services.AddSingleton<Db>();
 builder.Services.AddSingleton<HardwareMonitor>();
