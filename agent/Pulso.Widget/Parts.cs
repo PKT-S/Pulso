@@ -630,7 +630,7 @@ public sealed class EmptyTrace : Grid
     {
         foreach (var p in new[] { _glow, _path })
         {
-            if (!IsVisible || Motion.Still || ActualWidth < 10) { p.BeginAnimation(Shape.StrokeDashOffsetProperty, null); continue; }
+            if (!IsVisible || Motion.Still || ActualWidth < 10) { p.BeginAnimation(Shape.StrokeDashOffsetProperty, null); p.StrokeDashArray = null; continue; }
             var len = ActualWidth / p.StrokeThickness;
             p.StrokeDashArray = [len, len];
             p.BeginAnimation(Shape.StrokeDashOffsetProperty, Motion.Rate(new DoubleAnimation(2 * len, 0, TimeSpan.FromSeconds(3.2)) { RepeatBehavior = RepeatBehavior.Forever }));

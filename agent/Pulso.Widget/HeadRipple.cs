@@ -49,7 +49,7 @@ public sealed class HeadRipple
 
     private void Restart()
     {
-        _running?.Stop();
+        _running?.Remove(); // not Stop, which leaves its clocks on the ring
         _running = null;
         var on = _color is not null && _chart.IsVisible && !Motion.Still;
         Ring.Opacity = on ? 1 : 0;

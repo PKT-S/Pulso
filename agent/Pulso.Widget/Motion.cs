@@ -48,12 +48,16 @@ public static class Motion
         };
     }
 
+    // Not zero: WPF never raises Completed for an animation of no length that does not hold its end, and a card that
+    // comes in from transparent would stay so.
+    private static readonly Duration AtOnce = TimeSpan.FromMilliseconds(1);
+
     /// <summary>Times an animation to <see cref="Hz"/>. With Windows' animations off, one that ends is over at once
     /// (its Completed still comes).</summary>
     public static T Rate<T>(T t) where T : Timeline
     {
         Timeline.SetDesiredFrameRate(t, Hz);
-        if (Reduced && t.RepeatBehavior != RepeatBehavior.Forever) { t.BeginTime = TimeSpan.Zero; t.Duration = TimeSpan.Zero; }
+        if (Reduced && t.RepeatBehavior != RepeatBehavior.Forever) { t.BeginTime = TimeSpan.Zero; t.Duration = AtOnce; }
         return t;
     }
 

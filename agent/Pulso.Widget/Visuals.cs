@@ -697,7 +697,7 @@ public sealed class StatusPill : Border
 
     private void Restart()
     {
-        if (_running) _ripple.Stop();
+        if (_running) _ripple.Remove(); // not Stop, which leaves its clocks on the ring
         _running = _rippling && IsVisible && !Motion.Still;
         if (_running) Motion.Rate(_ripple).Begin();
     }

@@ -30,6 +30,16 @@ static void Near(double expected, double? actual, double tol, string what = "")
 
 static void True(bool ok, string what) { if (!ok) throw new Exception(what); }
 
+// Lets WPF's clocks advance: a storyboard taken off lets go of its target at the next tick.
+static void Tick()
+{
+    var frame = new System.Windows.Threading.DispatcherFrame();
+    var timer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(60) };
+    timer.Tick += (_, _) => { timer.Stop(); frame.Continue = false; };
+    timer.Start();
+    System.Windows.Threading.Dispatcher.PushFrame(frame);
+}
+
 // WPF's controls and its animation clock want a thread of their own kind.
 static void OnUiThread(Action body)
 {
@@ -432,7 +442,7 @@ Test("Animaciones: 30 por segundo en partida, y nada se mueve guardado o sin ani
         Eq(TimeSpan.FromSeconds(1), Motion.Rate(Slide()).Duration.TimeSpan, "con animaciones, dura lo suyo");
         Motion.SetReduced(true);
         True(Motion.Still, "sin animaciones de Windows, quieto");
-        Eq(TimeSpan.Zero, Motion.Rate(Slide()).Duration.TimeSpan, "sin ellas, acaba ya");
+        True(Motion.Rate(Slide()).Duration.TimeSpan < TimeSpan.FromMilliseconds(5), "sin ellas, acaba ya");
     }
     finally { Motion.SetPlaying(false); Motion.SetAway(false); Motion.SetReduced(system); }
 }));
@@ -473,6 +483,44 @@ Test("Animaciones sin fin: solo escuchan mientras se ven", () => OnUiThread(() =
         True(trace.HasAnimatedProperties, "de vuelta, otra vez");
         mark.Visibility = System.Windows.Visibility.Collapsed;
         True(!trace.HasAnimatedProperties, "oculto, parado");
+
+        var pill = new StatusPill();
+        var ring = ((System.Windows.Controls.Grid)((System.Windows.Controls.StackPanel)pill.Child).Children[0]).Children.OfType<System.Windows.Shapes.Ellipse>().Last();
+        bool Ripples() { Tick(); return ring.RenderTransform.HasAnimatedProperties; }
+        host.Children.Add(pill);
+        pill.Show("Fluido", Palette.Pos);
+        True(Ripples(), "la insignia ondula");
+        pill.Show("Tirones", Palette.Neg);
+        True(Ripples(), "y sigue al cambiar de color");
+        pill.Show("En pausa", Palette.Muted, ripple: false);
+        True(!Ripples(), "en pausa, quieta");
+        pill.Show("Fluido", Palette.Pos);
+        Motion.SetAway(true);
+        True(!Ripples(), "guardada, quieta");
+        Motion.SetAway(false);
+        True(Ripples(), "de vuelta, ondula");
+
+        var chart = new System.Windows.Controls.Border();
+        var head = new HeadRipple(chart);
+        host.Children.Add(chart); host.Children.Add(head.Ring);
+        bool Runs() { Tick(); return ((System.Windows.Media.TransformGroup)head.Ring.RenderTransform).Children[0].HasAnimatedProperties; }
+        True(!Runs(), "sin puntos no hay onda");
+        head.At(new System.Windows.Point(20, 20), Palette.Frames);
+        True(Runs(), "con el último punto, sí");
+        chart.Visibility = System.Windows.Visibility.Hidden;
+        True(!Runs() && head.Ring.Opacity == 0, "gráfica oculta, parada");
+        chart.Visibility = System.Windows.Visibility.Visible;
+        True(Runs() && head.Ring.Opacity == 1, "a la vista, otra vez sin esperar datos");
+        head.Hide();
+        True(!Runs(), "sin datos, parada");
+
+        // a card comes in from transparent, and its Completed is what leaves it opaque
+        Motion.SetReduced(true);
+        var card = new System.Windows.Controls.Border();
+        host.Children.Add(card);
+        Ui.Enter(card, 0.3);
+        Tick(); Tick();
+        True(card.Opacity == 1 && card.RenderTransform is not System.Windows.Media.TransformGroup, "sin animaciones de Windows, la tarjeta está ya en su sitio");
     }
     finally { Motion.SetAway(false); Motion.SetReduced(system); }
 }));
