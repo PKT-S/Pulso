@@ -1,5 +1,6 @@
 using System.IO;
 using System.IO.Compression;
+using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Pulso.Agent;
@@ -33,6 +34,71 @@ static void Near(double expected, double? actual, double tol, string what = "")
 }
 
 static void True(bool ok, string what) { if (!ok) throw new Exception(what); }
+
+// ---------------------------------------------------------------- shared by the database's concurrency tests
+// A temporary database in its own folder (so the copies made next to it go too)
+static void WithDb(Action<Db, string> body)
+{
+    var dir = Directory.CreateTempSubdirectory("pulso-test-").FullName;
+    var file = Path.Combine(dir, "t.db");
+    try { using var db = new Db(file); body(db, file); }
+    finally
+    {
+        SqliteConnection.ClearAllPools();
+        try { Directory.Delete(dir, true); } catch { /* still open */ }
+    }
+}
+
+static SessionRecorder Recorder(Db db) => new(db, Microsoft.Extensions.Logging.Abstractions.NullLogger<SessionRecorder>.Instance);
+
+static void Tick(SessionRecorder rec) => rec.Sample(200, 5, 150, 60, 50, 90, 200, null, null);
+
+static long Num(Db db, string sql) => db.Query(sql, r => r.GetInt64(0))[0];
+
+// Keeps sessions of any length, so End leaves the chunks to look at
+static void AnyLength(Action body)
+{
+    var p = typeof(Pulso.Agent.Options).GetProperty(nameof(Pulso.Agent.Options.MinMinutes))!;
+    var old = Pulso.Agent.Options.MinMinutes;
+    p.SetValue(null, 0.0);
+    try { body(); } finally { p.SetValue(null, old); }
+}
+
+// Moves the session's start back, so the 10 s of a chunk pass without waiting
+static void Age(SessionRecorder rec, int seconds)
+{
+    var f = typeof(SessionRecorder).GetField("_startMs", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)
+            ?? throw new Exception("SessionRecorder ya no tiene _startMs: ajusta Age");
+    f.SetValue(rec, (long)f.GetValue(rec)! - seconds * 1000L);
+}
+
+// Adds frames with these values (hundredths of ms) and notes them as expected
+static void Frames(SessionRecorder rec, List<ushort> expected, int from, int count)
+{
+    for (var v = from; v < from + count; v++) { rec.Frame(v / 100.0, 1); expected.Add((ushort)v); }
+}
+
+static (ushort[] Frames, double[] T0) Chunks(Db db, long id)
+{
+    var rows = db.Query("SELECT t0, data FROM frame_chunks WHERE session_id=$id ORDER BY t0, rowid",
+        r => (T0: r.GetDouble(0), Data: (byte[])r.GetValue(1)), ("$id", id));
+    var all = new List<ushort>();
+    foreach (var (_, data) in rows)
+    {
+        using var br = new BrotliStream(new MemoryStream(data), CompressionMode.Decompress);
+        using var raw = new MemoryStream();
+        br.CopyTo(raw);
+        var b = raw.ToArray();
+        for (var i = 0; i < b.Length; i += 2) all.Add(System.Buffers.Binary.BinaryPrimitives.ReadUInt16LittleEndian(b.AsSpan(i)));
+    }
+    return (all.ToArray(), rows.Select(x => x.T0).ToArray());
+}
+
+static void SameFrames(IReadOnlyList<ushort> expected, ushort[] actual)
+{
+    Eq(expected.Count, actual.Length, "frames guardados");
+    True(expected.SequenceEqual(actual), "los frames no son los mismos o cambiaron de orden");
+}
 
 Console.OutputEncoding = System.Text.Encoding.UTF8;
 Console.WriteLine("Pulso · tests");
@@ -896,8 +962,407 @@ Test("agent.log: un error repetido se agrupa, con su traza, y dice cuántas vece
     finally { Directory.Delete(dir, true); }
 });
 
+// ---------------------------------------------------------------- the database: readers apart from the writer
+Test("Base de datos: se lee con una escritura abierta, y solo lo confirmado", () => WithDb((db, _) =>
+{
+    const string count = "SELECT COUNT(*) FROM samples";
+    db.Exec("INSERT INTO samples(session_id, t) VALUES (1, 0)");
+    using var threads = new TestThreads();
+    var writer = threads.HoldWriter(db, "INSERT INTO samples(session_id, t) VALUES (1, 1)");
+    long during = -1;
+    var reader = threads.Start(() => during = Num(db, count));
+    True(reader.Done(3000), "la lectura espera a la escritura");
+    reader.Check();
+    Eq(1L, during, "sin confirmar no se ve");
+    threads.Release.Set();
+    writer.Check();
+    Eq(2L, Num(db, count), "confirmado");
+}));
+
+Test("Base de datos: se escribe a mitad de una lectura larga, que conserva su foto", () => WithDb((db, _) =>
+{
+    for (var t = 0; t < 3; t++) db.Exec("INSERT INTO samples(session_id, t) VALUES (1, $t)", ("$t", t));
+    using var threads = new TestThreads();
+    var inside = new ManualResetEventSlim();
+    var seen = new List<int>();
+    var reader = threads.Start(() => seen = db.Query("SELECT t FROM samples WHERE session_id=1 ORDER BY t", r =>
+    {
+        if (!inside.IsSet) { inside.Set(); threads.Release.Wait(20_000); }
+        return r.GetInt32(0);
+    }));
+    True(inside.Wait(5000), "la lectura no empezó");
+    var writer = threads.Start(() => db.Exec("INSERT INTO samples(session_id, t) VALUES (1, 3)"));
+    True(writer.Done(3000), "la escritura espera a la lectura");
+    writer.Check();
+    threads.Release.Set();
+    reader.Check();
+    Eq("0,1,2", string.Join(",", seen), "la foto de la lectura");
+    Eq(4L, Num(db, "SELECT COUNT(*) FROM samples"), "después");
+}));
+
+Test("Base de datos: Query no puede escribir", () => WithDb((db, _) =>
+{
+    db.Exec("INSERT INTO samples(session_id, t, fps) VALUES (1, 0, 100)");
+    foreach (var sql in new[] { "UPDATE samples SET fps = 1", "INSERT INTO samples(session_id, t) VALUES (1, 1)", "DELETE FROM samples", "DROP TABLE samples" })
+    {
+        var refused = false;
+        try { db.Query(sql, r => 0); } catch (SqliteException) { refused = true; }
+        True(refused, $"Query aceptó: {sql}");
+    }
+    Eq(1L, Num(db, "SELECT COUNT(*) FROM samples WHERE fps = 100"), "datos intactos");
+    db.Exec("UPDATE samples SET fps = 120");
+    Eq(1L, Num(db, "SELECT COUNT(*) FROM samples WHERE fps = 120"), "Exec sí escribe");
+}));
+
+Test("Base de datos: más lecturas que conexiones, y cerrarla no deja a nadie esperando", () =>
+{
+    var dir = Directory.CreateTempSubdirectory("pulso-test-").FullName;
+    try
+    {
+        var file = Path.Combine(dir, "t.db");
+        var db = new Db(file);
+        db.Exec("INSERT INTO samples(session_id, t) VALUES (1, 0)");
+        using (var threads = new TestThreads())
+        {
+            var inside = new CountdownEvent(Db.MaxReaders);
+            var holding = Enumerable.Range(0, Db.MaxReaders).Select(_ => threads.Start(() =>
+                db.Query("SELECT t FROM samples", r => { inside.Signal(); threads.Release.Wait(20_000); return 0; }))).ToList();
+            True(inside.Wait(5000), "las lecturas no van a la vez");
+            var extra = threads.Start(() => Num(db, "SELECT COUNT(*) FROM samples"));
+            var closing = threads.Start(db.Dispose);
+            True(closing.Done(10_000), "cerrar espera para siempre a las lecturas");
+            closing.Check();
+            threads.Release.Set();
+            foreach (var h in holding) h.Check(); // a reading under way finishes well
+            True(extra.Done(5000), "una lectura en cola se quedó colgada");
+        }
+        var refused = false;
+        try { Num(db, "SELECT 1"); } catch (ObjectDisposedException) { refused = true; }
+        True(refused, "cerrada, no se reabre sola");
+        // opened and closed with nobody reading: everything in the main file, no journal left behind
+        using (var again = new Db(file)) Eq(1L, Num(again, "SELECT COUNT(*) FROM samples"), "datos al reabrir");
+        True(!File.Exists(file + "-wal"), "al cerrar queda el -wal");
+    }
+    finally { SqliteConnection.ClearAllPools(); try { Directory.Delete(dir, true); } catch { /* still open */ } }
+});
+
+Test("Sesión: los frames no esperan a una muestra atascada en la escritura", () => AnyLength(() => WithDb((db, _) =>
+{
+    var rec = Recorder(db);
+    rec.Start("t.exe", "T", null);
+    var id = rec.SessionId;
+    var expected = new List<ushort>();
+    Frames(rec, expected, 400, 500);
+    Age(rec, 11); // the stuck sample is also sealing a chunk
+    using var threads = new TestThreads();
+    var writer = threads.HoldWriter(db);
+    var sample = threads.Start(() => Tick(rec));
+    True(SpinWait.SpinUntil(() => sample.Blocked || sample.Done(0), 5000), "la muestra no llegó a escribir");
+    var frames = threads.Start(() =>
+    {
+        Frames(rec, expected, 1000, 1000);
+        True(rec.Active && rec.SessionId == id && rec.StartMs > 0, "estado de la sesión");
+    });
+    True(frames.Done(3000), "Frame, SessionId o Active esperan a la escritura");
+    frames.Check();
+    threads.Release.Set();
+    writer.Check();
+    sample.Check();
+    rec.End();
+    SameFrames(expected, Chunks(db, id).Frames);
+    Eq(1500L, Num(db, "SELECT frames FROM sessions"), "frames de la sesión");
+})));
+
+Test("Base de datos: muchas escrituras y lecturas a la vez, sin perder nada", () => AnyLength(() => WithDb((db, _) =>
+{
+    var rec = Recorder(db);
+    rec.Start("t.exe", "T", null);
+    var id = rec.SessionId;
+    var expected = new List<ushort>();
+    using var threads = new TestThreads();
+    var written = new ManualResetEventSlim();
+    var writer = threads.Start(() =>
+    {
+        try
+        {
+            for (var i = 0; i < 500 && !threads.Release.IsSet; i++)
+            {
+                // four rows that add up to nothing: a reader must never see part of them
+                db.Batch(exec =>
+                {
+                    for (var k = 0; k < 4; k++)
+                        exec("INSERT INTO samples(session_id, t, fps) VALUES (999, $t, $v)", [("$t", i * 4 + k), ("$v", k % 2 == 0 ? i : -i)]);
+                });
+                Frames(rec, expected, 400 + i % 100, 40);
+                if (i % 25 == 0)
+                {
+                    rec.Stutter(new(System.Diagnostics.Stopwatch.GetTimestamp(), true, 40, "Pico de CPU", "", null, null, null, null, 1, null, null, 0, null, null));
+                    Age(rec, 11);
+                    Tick(rec);
+                }
+            }
+        }
+        finally { written.Set(); }
+    });
+    var readers = Enumerable.Range(0, 6).Select(k => threads.Start(() =>
+    {
+        do
+        {
+            var (n, sum) = db.Query("SELECT COUNT(*), COALESCE(SUM(fps), 0) FROM samples WHERE session_id=999", r => (r.GetInt64(0), r.GetDouble(1)))[0];
+            True(n % 4 == 0 && sum == 0, $"lectura a medias: {n} filas, suma {sum}");
+            if (k % 2 == 0) rec.HwLimits(0, null, null, 32); // what Análisis asks for
+            True(rec.Active, "sesión activa");
+        } while (!written.IsSet && !threads.Release.IsSet);
+    })).ToList();
+    writer.Check(30_000);
+    foreach (var r in readers) r.Check();
+    rec.End();
+    Eq(2000L, Num(db, "SELECT COUNT(*) FROM samples WHERE session_id=999"), "filas");
+    Eq(1_999_000L, Num(db, "SELECT SUM(t) FROM samples WHERE session_id=999"), "suma de t");
+    Eq(20L, Num(db, "SELECT COUNT(*) FROM events"), "tirones");
+    Eq(20_000L, Num(db, "SELECT frames FROM sessions"), "frames de la sesión");
+    SameFrames(expected, Chunks(db, id).Frames);
+    Eq("ok", db.Query("PRAGMA integrity_check", r => r.GetString(0))[0], "integridad");
+})));
+
+Test("Frametimes: los bloques guardan exactamente lo medido", () => AnyLength(() => WithDb((db, _) =>
+{
+    var rec = Recorder(db);
+    rec.Start("t.exe", "T", null);
+    var id = rec.SessionId;
+    var expected = new List<ushort> { 0, 1, 256, 65535, 65535 };
+    foreach (var ms in new[] { 0.004, 0.01, 2.56, 655.35, 900.0 }) rec.Frame(ms, 1);
+    Age(rec, 11);
+    Tick(rec);
+    Eq(1L, Num(db, "SELECT COUNT(*) FROM frame_chunks"), "cerrado a los 10 s");
+    Frames(rec, expected, 500, 200);
+    rec.End();
+    var (frames, t0) = Chunks(db, id);
+    SameFrames(expected, frames);
+    Eq(2, t0.Length, "bloques");
+    True(t0[0] < 5 && t0[1] >= 10, $"inicios: {string.Join(", ", t0)}"); // 0, or the seconds Start took to save
+})));
+
+Test("Frametimes: un bloque que no se pudo guardar se reintenta, una sola vez", () => AnyLength(() =>
+{
+    foreach (var sampleAgain in new[] { true, false }) // retried by the next sample, or by End
+        WithDb((db, _) =>
+        {
+            var rec = Recorder(db);
+            rec.Start("t.exe", "T", null);
+            var id = rec.SessionId;
+            var expected = new List<ushort>();
+            db.Exec("CREATE TRIGGER no_chunks BEFORE INSERT ON frame_chunks BEGIN SELECT RAISE(ABORT, 'disco'); END");
+            Frames(rec, expected, 400, 100);
+            Age(rec, 11);
+            try { Tick(rec); } catch (SqliteException) { /* it may or may not let it out */ }
+            Eq(0L, Num(db, "SELECT COUNT(*) FROM frame_chunks"), "el bloque falló");
+            Frames(rec, expected, 600, 100);
+            if (!sampleAgain)
+            {
+                // an End that fails leaves the session open, to be ended again
+                var threw = false;
+                try { rec.End(); } catch (SqliteException) { threw = true; }
+                True(threw && rec.Active, "End falló y la sesión sigue abierta");
+            }
+            db.Exec("DROP TRIGGER no_chunks");
+            if (sampleAgain)
+            {
+                Age(rec, 11);
+                Tick(rec);
+                True(Num(db, "SELECT COUNT(*) FROM frame_chunks") > 0, "no se reintentó");
+                Frames(rec, expected, 800, 100);
+            }
+            rec.End();
+            True(!rec.Active, "cerrada");
+            SameFrames(expected, Chunks(db, id).Frames);
+            Eq((long)expected.Count, Num(db, "SELECT frames FROM sessions WHERE end_ms IS NOT NULL"), "frames de la sesión");
+        });
+}));
+
+Test("Sesión: guardar las causas dos veces no las duplica", () => WithDb((db, _) =>
+{
+    var rec = Recorder(db);
+    rec.Start("t.exe", "T", null);
+    for (var i = 0; i < 2; i++) rec.SaveCauses([("nvlddmkm.sys", new DpcMonitor.Agg())], [], null);
+    Eq(1L, Num(db, "SELECT COUNT(*) FROM drivers"), "drivers");
+}));
+
+// ---------------------------------------------------------------- the database: maintenance
+Test("Mantenimiento: en pausa no se compacta y los datos siguen", () => WithDb((db, _) =>
+{
+    for (var t = 0; t < 100; t++) db.Exec("INSERT INTO samples(session_id, t, fps) VALUES (1, $t, 200)", ("$t", t));
+    db.PauseMaintenance();
+    True(!db.Compact(), "compactó en pausa");
+    Eq(100L, Num(db, "SELECT COUNT(*) FROM samples"), "datos");
+    db.ResumeMaintenance();
+    True(db.Compact(), "no compactó al reanudar");
+    Eq(100L, Num(db, "SELECT COUNT(*) FROM samples"), "datos tras compactar");
+}));
+
+Test("Mantenimiento: una sesión lo para al empezar y lo reanuda al acabar", () => WithDb((db, _) =>
+{
+    var rec = Recorder(db);
+    rec.Start("t.exe", "T", null);
+    True(!db.Compact(), "compactó con una partida en marcha");
+    rec.End();
+    True(db.Compact(), "sigue en pausa tras la partida");
+    db.Exec("CREATE TRIGGER no_sessions BEFORE INSERT ON sessions BEGIN SELECT RAISE(ABORT, 'disco'); END");
+    try { rec.Start("t.exe", "T", null); } catch (SqliteException) { }
+    True(!rec.Active && db.Compact(), "una sesión que no llegó a empezar lo dejó en pausa");
+}));
+
+Test("Mantenimiento: las escrituras interrumpen la compactación, sin dañar nada", () => WithDb((db, _) =>
+{
+    // 40 MB, half of them deleted: work enough for the writes to arrive in the middle
+    db.Exec("WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 9999) INSERT INTO frame_chunks SELECT 500, i, randomblob(4000) FROM n");
+    var sum = Num(db, "SELECT CAST(SUM(t0) AS INTEGER) FROM frame_chunks WHERE CAST(t0 AS INTEGER) % 2 = 0");
+    db.Exec("DELETE FROM frame_chunks WHERE CAST(t0 AS INTEGER) % 2 = 1");
+    True(db.Pages().Free > 1000, "páginas libres");
+    using var threads = new TestThreads();
+    // a write that finds it at work undoes it (it may also come before it starts or in its last step: then, again)
+    var undone = false;
+    for (var i = 0; i < 20 && !undone; i++)
+    {
+        var inside = new ManualResetEventSlim();
+        var complete = true;
+        long ms = 0;
+        var job = threads.Start(() =>
+        {
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            inside.Set();
+            complete = db.Compact();
+            ms = watch.ElapsedMilliseconds;
+        });
+        inside.Wait(5000);
+        Thread.Sleep(10); // well into it
+        db.Exec("UPDATE sessions SET note = NULL");
+        job.Check();
+        undone = !complete && ms >= 5;
+    }
+    True(undone, "ninguna escritura la interrumpió");
+    var stop = new ManualResetEventSlim();
+    var tries = 0;
+    var compact = threads.Start(() =>
+    {
+        while (!stop.IsSet && !threads.Release.IsSet) { db.Compact(); tries++; }
+    });
+    var rec = Recorder(db);
+    for (var i = 0; i < 40; i++)
+    {
+        db.Exec("INSERT INTO samples(session_id, t) VALUES (500, $t)", ("$t", i));
+        if (i % 10 == 0) { rec.Start("t.exe", "T", null); True(rec.Active, "partida"); rec.End(); }
+        Num(db, "SELECT COUNT(*) FROM frame_chunks");
+    }
+    stop.Set();
+    compact.Check(30_000);
+    True(tries > 0, "no llegó a compactar");
+    True(db.Compact(), "al final, sin nadie esperando, compacta");
+    Eq(0L, db.Pages().Free, "sin páginas libres");
+    Eq(5000L, Num(db, "SELECT COUNT(*) FROM frame_chunks"), "bloques");
+    Eq(sum, Num(db, "SELECT CAST(SUM(t0) AS INTEGER) FROM frame_chunks"), "los mismos");
+    Eq(40L, Num(db, "SELECT COUNT(*) FROM samples"), "muestras");
+    Eq("ok", db.Query("PRAGMA integrity_check", r => r.GetString(0))[0], "integridad");
+}));
+
+Test("Mantenimiento: la copia se hace sin esperar a la escritura y está íntegra", () => WithDb((db, file) =>
+{
+    for (var t = 0; t < 50; t++) db.Exec("INSERT INTO samples(session_id, t) VALUES (1, $t)", ("$t", t));
+    using var threads = new TestThreads();
+    var writer = threads.HoldWriter(db, "INSERT INTO samples(session_id, t) VALUES (1, 50)");
+    var copy = "";
+    var job = threads.Start(() => copy = new DataCare(db).Copy());
+    True(job.Done(5000), "la copia espera a la escritura");
+    job.Check();
+    threads.Release.Set();
+    writer.Check();
+    Eq(Path.GetDirectoryName(file), Path.GetDirectoryName(copy), "junto a la base de datos");
+    using var c = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = copy, Mode = SqliteOpenMode.ReadOnly, Pooling = false }.ToString());
+    c.Open();
+    using var cmd = c.CreateCommand();
+    cmd.CommandText = "PRAGMA integrity_check";
+    Eq("ok", (string)cmd.ExecuteScalar()!, "integridad");
+    cmd.CommandText = "SELECT COUNT(*) FROM samples";
+    Eq(50L, (long)cmd.ExecuteScalar()!, "solo lo confirmado");
+}));
+
+Test("Mantenimiento: aligerar se detiene si está en pausa, y dice lo que libera", () => WithDb((db, _) =>
+{
+    var old = DateTimeOffset.UtcNow.AddMonths(-8).ToUnixTimeMilliseconds();
+    for (var i = 0; i < 2; i++)
+    {
+        var id = db.Insert("INSERT INTO sessions(exe, game, start_ms, end_ms) VALUES ('t.exe','T',$s,$e)", ("$s", old), ("$e", old + 600_000));
+        db.Exec("INSERT INTO samples(session_id, t) VALUES ($id, 0)", ("$id", id));
+        db.Exec("INSERT INTO frame_chunks VALUES ($id, 0, randomblob(500000))", ("$id", id));
+    }
+    var care = new DataCare(db);
+    db.PauseMaintenance();
+    Eq(0, care.Trim(6).Sessions, "aligeró en pausa");
+    Eq(2L, Num(db, "SELECT COUNT(*) FROM samples"), "muestras intactas");
+    Eq(0L, Num(db, "SELECT COUNT(*) FROM sessions WHERE trimmed IS NOT NULL"), "sin marcar");
+    db.ResumeMaintenance();
+    var before = care.Read(6);
+    Eq(2, before.Old, "por aligerar");
+    var (n, freed) = care.Trim(6);
+    Eq(2, n, "al reanudar");
+    Eq(0L, Num(db, "SELECT COUNT(*) FROM samples"), "sin muestras");
+    True(freed is >= 900_000 and < 1_200_000, $"liberado: {freed}");
+    True(care.Read(6).Bytes < before.Bytes - 900_000, "el archivo encoge");
+}));
+
 Console.WriteLine($"{passed} bien, {failed} {(failed == 1 ? "fallo" : "fallos")}");
 return failed;
+
+/// <summary>A test's threads: whatever is held waits on Release, and Dispose frees and joins them all.</summary>
+internal sealed class TestThreads : IDisposable
+{
+    public readonly ManualResetEventSlim Release = new();
+    private readonly List<TestJob> _jobs = [];
+
+    public TestJob Start(Action body) { var j = new TestJob(body); _jobs.Add(j); return j; }
+
+    /// <summary>A write that stays open (writer lock and transaction) until Release.</summary>
+    public TestJob HoldWriter(Db db, string? sql = null)
+    {
+        var inside = new ManualResetEventSlim();
+        var job = Start(() => db.Batch(exec =>
+        {
+            if (sql is not null) exec(sql, []);
+            inside.Set();
+            Release.Wait(20_000);
+        }));
+        if (!inside.Wait(5000)) throw new Exception("la escritura no empezó");
+        return job;
+    }
+
+    public void Dispose()
+    {
+        Release.Set();
+        foreach (var j in _jobs) j.Done(10_000);
+    }
+}
+
+/// <summary>One thread of a test, with what it threw.</summary>
+internal sealed class TestJob
+{
+    private readonly Thread _thread;
+    private Exception? _error;
+
+    public TestJob(Action body)
+    {
+        _thread = new Thread(() => { try { body(); } catch (Exception e) { _error = e; } }) { IsBackground = true };
+        _thread.Start();
+    }
+
+    public bool Done(int ms) => _thread.Join(ms);
+    public bool Blocked => (_thread.ThreadState & System.Threading.ThreadState.WaitSleepJoin) != 0;
+
+    public void Check(int ms = 10_000)
+    {
+        if (!Done(ms)) throw new Exception("un hilo no terminó");
+        if (_error is not null) throw new Exception(_error.Message, _error);
+    }
+}
 
 /// <summary>Changed only to get a build Smart App Control lets run (it judges each new file on its own).</summary>
 internal static class Build { public static readonly int BuildSalt = 42; }

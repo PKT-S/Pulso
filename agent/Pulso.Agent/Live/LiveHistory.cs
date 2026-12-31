@@ -39,6 +39,7 @@ public sealed class LiveHistory
     public const int Day = 86400, MemoryS = 3600;
     private readonly Db _db;
     private readonly object _lock = new();
+    private readonly object _flushing = new(); // taken before _lock
     private readonly LinkedList<(long T, float[] V)> _recent = new();
     private readonly List<(long T, float[] V)> _pending = [];
     private long _lastFlush, _lastPrune;
@@ -103,8 +104,14 @@ public sealed class LiveHistory
         if (t - _lastPrune >= 600) { _lastPrune = t; try { _db.Exec("DELETE FROM history WHERE t < $f", ("$f", t - Day)); } catch { /* next time */ } }
     }
 
-    /// <summary>Writes what is waiting (also when the agent stops).</summary>
+    /// <summary>Writes what is waiting (also when the agent stops). When it returns, what another thread was writing is
+    /// written too: a query made next reads it.</summary>
     public void Flush()
+    {
+        lock (_flushing) WritePending();
+    }
+
+    private void WritePending()
     {
         List<(long T, float[] V)> rows;
         lock (_lock) { rows = [.. _pending]; _pending.Clear(); _lastFlush = Now(); }

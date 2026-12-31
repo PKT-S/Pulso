@@ -8,12 +8,17 @@ namespace Pulso.Agent.Sessions;
 /// Writes one play session: a row in `sessions`, one `samples` row per second, `events` for stutters and
 /// Brotli-compressed frametimes every 10 s. Session lows come from a frametime histogram, so memory stays
 /// constant however long you play.
+/// <para>Two locks: <c>_lock</c> guards what is in memory and is only ever held for an instant, never while writing to the
+/// database or compressing, so <see cref="Frame"/> (PresentMon's thread) does not wait for the disk. <c>_io</c> keeps the
+/// writes in order, one at a time: it is taken before <c>_lock</c>, never while holding it, and the session (<c>_id</c>,
+/// its start) only changes with both held, so holding either is enough to read it.</para>
 /// </summary>
 public sealed class SessionRecorder(Db db, ILogger<SessionRecorder> log)
 {
     private const double BinMs = 0.05;
     private const int Bins = 4000; // 0–200 ms; slower frames go to the overflow list
 
+    private readonly object _io = new();
     private readonly object _lock = new();
     private long _id;
     private long _startMs, _startQpc;
@@ -24,6 +29,8 @@ public sealed class SessionRecorder(Db db, ILogger<SessionRecorder> log)
     private double _ftSum;
     private readonly List<ushort> _chunk = [];
     private double _chunkT0;
+    // full chunks, not saved yet, oldest first (only touched with _io held)
+    private readonly Queue<(double T0, ushort[] Frames)> _sealed = new();
     private int _stutters;
     private double? _gpuMax, _cpuMax, _gameRamMax, _ramMax;
     private double _pingSum, _pclSum;
@@ -41,27 +48,43 @@ public sealed class SessionRecorder(Db db, ILogger<SessionRecorder> log)
 
     public void Start(string exe, string name, string? driver)
     {
-        lock (_lock)
+        lock (_io)
         {
             if (_id != 0) return;
-            _startMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-            _startQpc = Stopwatch.GetTimestamp();
-            _composed = 0;
-            _id = db.Insert("INSERT INTO sessions(exe, game, start_ms, driver) VALUES ($e, $g, $s, $d)",
-                ("$e", exe), ("$g", name), ("$s", _startMs), ("$d", driver));
-            Array.Clear(_hist);
-            _overflow.Clear();
-            _frames = 0; _ftSum = 0; _stutters = 0; _boxes = 0; _covers = 0; _chunk.Clear(); _chunkT0 = 0;
-            _awayS = 0; _awayLastT = -1;
-            _gpuMax = _cpuMax = _gameRamMax = _ramMax = null; _pingSum = 0; _pingN = 0; _pclSum = 0; _pclN = 0; _server = null; _driver = driver;
+            var startMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            var startQpc = Stopwatch.GetTimestamp();
+            db.PauseMaintenance(); // before the insert: it would wait for a compaction
+            long id;
+            try
+            {
+                id = db.Insert("INSERT INTO sessions(exe, game, start_ms, driver) VALUES ($e, $g, $s, $d)",
+                    ("$e", exe), ("$g", name), ("$s", startMs), ("$d", driver));
+            }
+            catch { db.ResumeMaintenance(); throw; }
+            _sealed.Clear();
+            lock (_lock)
+            {
+                _startMs = startMs; _startQpc = startQpc;
+                _composed = 0;
+                Array.Clear(_hist);
+                _overflow.Clear();
+                _frames = 0; _ftSum = 0; _stutters = 0; _boxes = 0; _covers = 0; _chunk.Clear();
+                _chunkT0 = Elapsed(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()); // the frames count from here, usually 0
+                _awayS = 0; _awayLastT = -1;
+                _gpuMax = _cpuMax = _gameRamMax = _ramMax = null; _pingSum = 0; _pingN = 0; _pclSum = 0; _pclN = 0; _server = null; _driver = driver;
+                _id = id;
+            }
         }
         log.LogInformation("Session started: {Name} ({Exe})", name, exe);
     }
 
+    /// <summary>Whole seconds of session at that time.</summary>
+    private long Elapsed(long nowMs) => (nowMs - _startMs) / 1000;
+
     /// <summary>The RAM's speed (MT/s), the game's version and Windows' build at this session, for the before/after markers.</summary>
     public void Describe(int? ramSpeed, string? gameVersion, string? osBuild, string? gameSettings = null, string? netLink = null)
     {
-        lock (_lock)
+        lock (_io)
         {
             if (_id == 0) return;
             db.Exec("UPDATE sessions SET ram_speed=$r, game_version=$g, os_build=$o, game_settings=$gs, net_link=$nl WHERE id=$id",
@@ -88,17 +111,22 @@ public sealed class SessionRecorder(Db db, ILogger<SessionRecorder> log)
                        double[]? ccdLoad = null, double? otherParked = null, int? gameCcd = null, int? cond = null, double? pcLat = null,
                        double? serverPing = null, double? internetPing = null, bool away = false, Hw? hw = null)
     {
-        lock (_lock)
+        lock (_io)
         {
             if (_id == 0) return;
-            var t = (DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - _startMs) / 1000;
-            if (gpuTemp is { } g) _gpuMax = Math.Max(_gpuMax ?? g, g);
-            if (cpuTemp is { } c) _cpuMax = Math.Max(_cpuMax ?? c, c);
-            if (gameRam is { } gr) _gameRamMax = Math.Max(_gameRamMax ?? gr, gr);
-            if (ramUsed is { } ru) _ramMax = Math.Max(_ramMax ?? ru, ru);
-            if (server is not null && ping is { } p) { _pingSum += p; _pingN++; _server = server; }
-            if (pcLat is { } pl) { _pclSum += pl; _pclN++; }
-            if (away && t != _awayLastT) { _awayS++; _awayLastT = t; }
+            long t;
+            lock (_lock)
+            {
+                t = Elapsed(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+                if (gpuTemp is { } g) _gpuMax = Math.Max(_gpuMax ?? g, g);
+                if (cpuTemp is { } c) _cpuMax = Math.Max(_cpuMax ?? c, c);
+                if (gameRam is { } gr) _gameRamMax = Math.Max(_gameRamMax ?? gr, gr);
+                if (ramUsed is { } ru) _ramMax = Math.Max(_ramMax ?? ru, ru);
+                if (server is not null && ping is { } p) { _pingSum += p; _pingN++; _server = server; }
+                if (pcLat is { } pl) { _pclSum += pl; _pclN++; }
+                if (away && t != _awayLastT) { _awayS++; _awayLastT = t; }
+                if (t - _chunkT0 >= 10) Seal(t);
+            }
             db.Exec("""
                 INSERT OR REPLACE INTO samples(session_id, t, fps, ft, low1, gpu_temp, cpu_temp, gpu_load, gpu_power, ping, game_ram, game_hf, ram_used,
                                                ccd0_load, ccd1_load, other_parked, game_ccd, cond, pc_lat, srv_ping, inet_ping, away,
@@ -115,21 +143,33 @@ public sealed class SessionRecorder(Db db, ILogger<SessionRecorder> log)
                 ("$glim", hw?.GpuLimit), ("$bound", hw?.Bound), ("$cmax", R(hw?.CoreMax)), ("$cclk", R(hw?.CpuClock)), ("$gclk", R(hw?.GpuClock)), ("$dpc", R(hw?.DpcLong)),
                 ("$cm", R(hw?.Commit)), ("$cl", R(hw?.CommitLimit)), ("$hf2", R(hw?.HardFaults)), ("$pf", R(hw?.PfUsed)),
                 ("$db", R(hw?.DiskBusy)), ("$dl", R(hw?.DiskLat)), ("$dq", R(hw?.DiskQueue)), ("$dt", R(hw?.DiskTemp)), ("$dr", R(hw?.DiskRead)), ("$cpw", R(hw?.CpuPower)));
-            if (_chunk.Count > 0 && t - _chunkT0 >= 10) FlushChunk(t);
+            SaveChunks();
         }
     }
 
     private static double? R(double? v) => v is null ? null : Math.Round(v.Value, 2);
 
-    private void FlushChunk(double t)
+    /// <summary>Sets the frames so far aside as a chunk to save; the next one starts at <paramref name="t"/>. With both
+    /// locks held.</summary>
+    private void Seal(double t)
     {
-        var bytes = new byte[_chunk.Count * 2];
-        Buffer.BlockCopy(_chunk.ToArray(), 0, bytes, 0, bytes.Length);
-        using var ms = new MemoryStream();
-        using (var br = new BrotliStream(ms, CompressionLevel.Optimal)) br.Write(bytes);
-        db.Exec("INSERT INTO frame_chunks VALUES ($id, $t0, $data)", ("$id", _id), ("$t0", _chunkT0), ("$data", ms.ToArray()));
+        if (_chunk.Count == 0) return;
+        _sealed.Enqueue((_chunkT0, _chunk.ToArray()));
         _chunk.Clear();
         _chunkT0 = t;
+    }
+
+    /// <summary>Compresses and saves the sealed chunks, with only <c>_io</c> held. One that cannot be saved stays for the
+    /// next time, with those after it.</summary>
+    private void SaveChunks()
+    {
+        while (_sealed.TryPeek(out var chunk))
+        {
+            using var ms = new MemoryStream();
+            using (var br = new BrotliStream(ms, CompressionLevel.Optimal)) br.Write(System.Runtime.InteropServices.MemoryMarshal.AsBytes<ushort>(chunk.Frames));
+            db.Exec("INSERT INTO frame_chunks VALUES ($id, $t0, $data)", ("$id", _id), ("$t0", chunk.T0), ("$data", ms.ToArray()));
+            _sealed.Dequeue();
+        }
     }
 
     /// <summary>One analysed stutter. Qpc = when its frame started (Stopwatch clock).</summary>
@@ -147,7 +187,7 @@ public sealed class SessionRecorder(Db db, ILogger<SessionRecorder> log)
     /// <summary>A change in how Windows showed the game, with the windows over it then (at most 300 a session).</summary>
     public void Cover(long qpc, Games.Covers.Snapshot c)
     {
-        lock (_lock)
+        lock (_io)
         {
             if (_id == 0 || qpc < _startQpc || _covers >= 300) return;
             _covers++;
@@ -161,11 +201,14 @@ public sealed class SessionRecorder(Db db, ILogger<SessionRecorder> log)
 
     public void Stutter(StutterRow r)
     {
-        lock (_lock)
+        lock (_io)
         {
             if (_id == 0 || r.Qpc < _startQpc) return;
-            _stutters++;
-            if (r.Box is not null) _boxes++;
+            lock (_lock)
+            {
+                _stutters++;
+                if (r.Box is not null) _boxes++;
+            }
             var t = (r.Qpc - _startQpc) / (double)Stopwatch.Frequency;
             db.Exec("""
                 INSERT INTO events(session_id, t, ms, cause, detail, precise, cpu_busy, cpu_wait, gpu_busy, gpu_wait, mode, dpc_ms, dpc_driver, overlap, cond, box)
@@ -256,12 +299,17 @@ public sealed class SessionRecorder(Db db, ILogger<SessionRecorder> log)
     /// <summary>What drivers and other programs did over the session; written once, when it ends.</summary>
     public void SaveCauses(List<(string Driver, Sensors.DpcMonitor.Agg Agg)> drivers, List<Games.ProcessCpu.ProcStat> procs, double? sensorDuty)
     {
-        lock (_lock)
+        lock (_io)
         {
             if (_id == 0) return;
             var id = _id;
+            double? composed;
+            lock (_lock) composed = _frames > 0 ? Math.Round((double)_composed / _frames, 4) : null;
             db.Batch(exec =>
             {
+                // again when the session could not be closed the first time
+                exec("DELETE FROM drivers WHERE session_id=$id", [("$id", id)]);
+                exec("DELETE FROM procs WHERE session_id=$id", [("$id", id)]);
                 foreach (var (d, a) in drivers.Take(40))
                     exec("INSERT INTO drivers VALUES ($id, $n, $c, $t, $m, $o1, $o4)",
                         [("$id", id), ("$n", d), ("$c", a.Count), ("$t", Math.Round(a.TotalMs, 1)), ("$m", Math.Round(a.MaxMs, 3)), ("$o1", a.Over1), ("$o4", a.Over4)]);
@@ -269,7 +317,7 @@ public sealed class SessionRecorder(Db db, ILogger<SessionRecorder> log)
                     exec("INSERT INTO procs(session_id, name, normal, at_stutters, flagged, stutters, gpu_normal, gpu_at) VALUES ($id, $n, $nm, $a, $f, $s, $gn, $ga)",
                         [("$id", id), ("$n", p.Name), ("$nm", p.Normal), ("$a", p.AtStutters), ("$f", p.Flagged), ("$s", p.Stutters), ("$gn", p.GpuNormal), ("$ga", p.GpuAtStutters)]);
                 exec("UPDATE sessions SET composed=$c, sensor_duty=$d WHERE id=$id",
-                    [("$c", _frames > 0 ? Math.Round((double)_composed / _frames, 4) : null), ("$d", sensorDuty), ("$id", id)]);
+                    [("$c", composed), ("$d", sensorDuty), ("$id", id)]);
             });
         }
     }
@@ -277,50 +325,73 @@ public sealed class SessionRecorder(Db db, ILogger<SessionRecorder> log)
     /// <summary>The overlays that hooked into the game (names, comma-separated), written when it ends.</summary>
     public void SaveOverlays(IReadOnlyCollection<string> overlays)
     {
-        lock (_lock)
+        lock (_io)
         {
             if (_id == 0) return;
             db.Exec("UPDATE sessions SET overlays=$o WHERE id=$id", ("$o", string.Join(", ", overlays.Order(StringComparer.OrdinalIgnoreCase))), ("$id", _id));
         }
     }
 
+    /// <summary>Closes the session. If it cannot be saved it stays open, to be closed again; the frames that arrive while it
+    /// is being saved are not in it.</summary>
     public void End()
     {
-        long id;
-        lock (_lock)
+        lock (_io)
         {
             if (_id == 0) return;
-            id = _id;
-            var endMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-            if (_chunk.Count > 0) FlushChunk((endMs - _startMs) / 1000.0);
-            var minutes = (endMs - _startMs) / 60000.0;
-            if (minutes < Options.MinMinutes || _frames < 100)
+            var id = _id;
+            double minutes;
+            (string, object?)[]? figures = null;
+            lock (_lock)
+            {
+                var endMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                minutes = (endMs - _startMs) / 60000.0;
+                if (minutes >= Options.MinMinutes && _frames >= 100)
+                {
+                    Seal((endMs - _startMs) / 1000.0);
+                    figures = Figures(id, endMs);
+                }
+            }
+            if (figures is null)
             {
                 Delete(id);
                 log.LogInformation("Session {Id} discarded ({Minutes:0.0} min)", id, minutes);
             }
             else
             {
-                db.Exec("""
-                    UPDATE sessions SET end_ms=$end, frames=$f, fps=$fps, low1=$l1, low01=$l01, gpu_max=$g, cpu_max=$c,
-                      ping_avg=$p, stutters=$s, server=$srv, game_ram_max=$grm, ram_max=$rm, pc_latency=$pcl, away_s=$aw WHERE id=$id
-                    """,
-                    ("$end", endMs), ("$f", _frames), ("$fps", Math.Round(1000 / (_ftSum / _frames), 1)),
-                    ("$l1", Math.Round(Low(0.01), 1)), ("$l01", Math.Round(Low(0.001), 1)), ("$g", _gpuMax), ("$c", _cpuMax),
-                    ("$p", _pingN > 0 ? Math.Round(_pingSum / _pingN, 1) : null), ("$s", _stutters), ("$srv", _server),
-                    ("$grm", R(_gameRamMax)), ("$rm", R(_ramMax)), ("$pcl", _pclN >= 30 ? Math.Round(_pclSum / _pclN, 1) : null), ("$aw", (double)_awayS), ("$id", id));
-                db.Exec("""
-                    UPDATE sessions SET gpu_hot = COALESCE((SELECT AVG(sa.gpu_temp) FROM samples sa WHERE sa.session_id = sessions.id AND sa.gpu_load >= 90 AND sa.gpu_temp IS NOT NULL), -1),
-                                        cpu_hot = COALESCE((SELECT AVG(sa.cpu_temp) FROM samples sa WHERE sa.session_id = sessions.id AND sa.gpu_load >= 90 AND sa.cpu_temp IS NOT NULL), -1),
-                                        gpu_wh = (SELECT SUM(sa.gpu_power) / 3600.0 FROM samples sa WHERE sa.session_id = sessions.id),
-                                        cpu_wh = (SELECT SUM(sa.cpu_power) / 3600.0 FROM samples sa WHERE sa.session_id = sessions.id)
-                    WHERE id = $id
-                    """, ("$id", id));
+                SaveChunks();
+                Close(id, figures);
                 log.LogInformation("Session {Id} saved: {Minutes:0.0} min", id, minutes);
             }
-            _id = 0;
+            lock (_lock) _id = 0;
+            db.ResumeMaintenance();
         }
     }
+
+    /// <summary>The session's own figures. With both locks held.</summary>
+    private (string, object?)[] Figures(long id, long endMs) =>
+    [
+        ("$end", endMs), ("$f", _frames), ("$fps", Math.Round(1000 / (_ftSum / _frames), 1)),
+        ("$l1", Math.Round(Low(0.01), 1)), ("$l01", Math.Round(Low(0.001), 1)), ("$g", _gpuMax), ("$c", _cpuMax),
+        ("$p", _pingN > 0 ? Math.Round(_pingSum / _pingN, 1) : null), ("$s", _stutters), ("$srv", _server),
+        ("$grm", R(_gameRamMax)), ("$rm", R(_ramMax)), ("$pcl", _pclN >= 30 ? Math.Round(_pclSum / _pclN, 1) : null), ("$aw", (double)_awayS), ("$id", id),
+    ];
+
+    /// <summary>The figures and those worked out from the samples, together: a session is never seen half closed.</summary>
+    private void Close(long id, (string, object?)[] figures) => db.Batch(exec =>
+    {
+        exec("""
+            UPDATE sessions SET end_ms=$end, frames=$f, fps=$fps, low1=$l1, low01=$l01, gpu_max=$g, cpu_max=$c,
+              ping_avg=$p, stutters=$s, server=$srv, game_ram_max=$grm, ram_max=$rm, pc_latency=$pcl, away_s=$aw WHERE id=$id
+            """, figures);
+        exec("""
+            UPDATE sessions SET gpu_hot = COALESCE((SELECT AVG(sa.gpu_temp) FROM samples sa WHERE sa.session_id = sessions.id AND sa.gpu_load >= 90 AND sa.gpu_temp IS NOT NULL), -1),
+                                cpu_hot = COALESCE((SELECT AVG(sa.cpu_temp) FROM samples sa WHERE sa.session_id = sessions.id AND sa.gpu_load >= 90 AND sa.cpu_temp IS NOT NULL), -1),
+                                gpu_wh = (SELECT SUM(sa.gpu_power) / 3600.0 FROM samples sa WHERE sa.session_id = sessions.id),
+                                cpu_wh = (SELECT SUM(sa.cpu_power) / 3600.0 FROM samples sa WHERE sa.session_id = sessions.id)
+            WHERE id = $id
+            """, [("$id", id)]);
+    });
 
     /// <summary>FPS equivalent of the mean of the slowest <paramref name="share"/> of frames.</summary>
     private double Low(double share)

@@ -3,16 +3,32 @@ using Microsoft.Data.Sqlite;
 namespace Pulso.Agent.Storage;
 
 /// <summary>
-/// SQLite store in Security.DataFolder (%ProgramData%\Pulso as administrator, %LOCALAPPDATA%\Pulso otherwise). One connection, serialised by a lock (writes are tiny and ~1/s).
+/// SQLite store in Security.DataFolder (%ProgramData%\Pulso as administrator, %LOCALAPPDATA%\Pulso otherwise).
 /// ~1 sample row per second of play (≈ 15 MB per 100 h) plus compressed frametimes.
+/// <para>One connection writes, serialised by a lock (writes are tiny and ~1/s). <see cref="Query"/> never uses it nor its
+/// lock: it reads on connections of its own, read-only, which in WAL mode neither wait for a write nor hold one up,
+/// however long «Análisis» takes. Each read sees everything committed before it started.</para>
 /// </summary>
 public sealed class Db : IDisposable
 {
     public static readonly string Folder = Security.DataFolder;
     public static readonly string File = Path.Combine(Folder, "pulso.db");
 
+    /// <summary>Reads at once; one more waits its turn (each brings its rows into memory). A <see cref="Query"/> cannot be
+    /// made from within another's map.</summary>
+    internal const int MaxReaders = 4;
+    /// <summary>SQLite's own, in pages.</summary>
+    private const int AutoCheckpoint = 1000;
+
     private readonly SqliteConnection _c;
     private readonly object _lock = new();
+    private readonly string _readers;
+    private readonly SemaphoreSlim _slots = new(MaxReaders);
+    private int _waiting; // writes waiting for _lock
+    private volatile bool _paused, _disposed;
+
+    /// <summary>This database's file.</summary>
+    internal string FilePath { get; }
 
     public Db() : this(File, ensureFolder: true) { }
 
@@ -20,11 +36,14 @@ public sealed class Db : IDisposable
     internal Db(string file, bool ensureFolder = false)
     {
         if (ensureFolder) Security.EnsureDataFolder();
+        FilePath = file;
+        _readers = new SqliteConnectionStringBuilder { DataSource = file, Mode = SqliteOpenMode.ReadOnly, Pooling = true }.ToString();
         _c = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = file, Pooling = false }.ToString());
         _c.Open();
         Exec("""
             PRAGMA journal_mode = WAL;
             PRAGMA synchronous = NORMAL;
+            PRAGMA journal_size_limit = 16777216;
             CREATE TABLE IF NOT EXISTS sessions(
               id INTEGER PRIMARY KEY, exe TEXT NOT NULL, game TEXT NOT NULL, start_ms INTEGER NOT NULL, end_ms INTEGER,
               frames INTEGER, fps REAL, low1 REAL, low01 REAL, gpu_max REAL, cpu_max REAL, ping_avg REAL,
@@ -125,59 +144,145 @@ public sealed class Db : IDisposable
 
     public void AddColumn(string table, string column, string type)
     {
-        var cols = Query($"PRAGMA table_info({table})", r => r.GetString(1));
+        var cols = Write(() => Rows(_c, $"PRAGMA table_info({table})", r => r.GetString(1), []));
         if (!cols.Contains(column, StringComparer.OrdinalIgnoreCase)) Exec($"ALTER TABLE {table} ADD COLUMN {column} {type}");
     }
 
-    public void Exec(string sql, params (string, object?)[] p)
-    {
-        lock (_lock)
-        {
-            using var cmd = Cmd(sql, p);
-            cmd.ExecuteNonQuery();
-        }
-    }
+    public void Exec(string sql, params (string, object?)[] p) => Write(() => Run(_c, sql, p));
 
-    public long Insert(string sql, params (string, object?)[] p)
+    public long Insert(string sql, params (string, object?)[] p) => Write(() =>
     {
-        lock (_lock)
-        {
-            using var cmd = Cmd(sql + "; SELECT last_insert_rowid();", p);
-            return (long)cmd.ExecuteScalar()!;
-        }
-    }
+        using var cmd = Cmd(_c, sql + "; SELECT last_insert_rowid();", p);
+        return (long)cmd.ExecuteScalar()!;
+    });
 
+    /// <summary>Reads, on a connection that cannot write.</summary>
     public List<T> Query<T>(string sql, Func<SqliteDataReader, T> map, params (string, object?)[] p)
     {
-        lock (_lock)
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        _slots.Wait();
+        try
         {
-            using var cmd = Cmd(sql, p);
-            using var r = cmd.ExecuteReader();
-            var list = new List<T>();
-            while (r.Read()) list.Add(map(r));
-            return list;
+            ObjectDisposedException.ThrowIf(_disposed, this); // closed while this waited
+            using var c = new SqliteConnection(_readers);
+            c.Open();
+            Run(c, "PRAGMA busy_timeout = 5000; PRAGMA query_only = ON", []);
+            return Rows(c, sql, map, p);
         }
+        finally { _slots.Release(); }
     }
 
     /// <summary>Runs several writes as one transaction.</summary>
-    public void Batch(Action<Func<string, (string, object?)[], int>> body)
+    public void Batch(Action<Func<string, (string, object?)[], int>> body) => Write(() =>
+    {
+        using var tx = _c.BeginTransaction();
+        body((sql, p) =>
+        {
+            using var cmd = Cmd(_c, sql, p);
+            cmd.Transaction = tx;
+            return cmd.ExecuteNonQuery();
+        });
+        tx.Commit();
+        return 0;
+    });
+
+    /// <summary>One write at a time. While it waits, a compaction under way gives way to it.</summary>
+    private T Write<T>(Func<T> body)
+    {
+        Interlocked.Increment(ref _waiting);
+        try { Monitor.Enter(_lock); }
+        finally { Interlocked.Decrement(ref _waiting); }
+        try { return body(); }
+        finally { Monitor.Exit(_lock); }
+    }
+
+    // ------------------------------------------------------------------ maintenance
+    /// <summary>A session is starting: no compaction from now on, and one under way is undone.</summary>
+    public void PauseMaintenance() => _paused = true;
+
+    /// <summary>The session is over.</summary>
+    public void ResumeMaintenance() => _paused = false;
+
+    public bool MaintenancePaused => _paused;
+
+    private bool GiveWay => _paused || _disposed || Volatile.Read(ref _waiting) > 0;
+
+    /// <summary>Bytes in use and bytes free inside the file (kept for new data until it is compacted).</summary>
+    internal (long Used, long Free) Pages() => Query("""
+        SELECT (c.page_count - f.freelist_count) * s.page_size, f.freelist_count * s.page_size
+        FROM pragma_page_count c, pragma_freelist_count f, pragma_page_size s
+        """, r => (r.GetInt64(0), r.GetInt64(1)))[0];
+
+    /// <summary>
+    /// Gives the file's free space back to the disk. False if it was left for later: during a session, or when a write came
+    /// while it ran, which undoes it at once (nothing is lost). Only its last step, copying the compacted pages to the
+    /// journal, cannot be interrupted; taking them to the file is done without keeping any write waiting.
+    /// </summary>
+    internal bool Compact()
     {
         lock (_lock)
         {
-            using var tx = _c.BeginTransaction();
-            body((sql, p) =>
+            if (GiveWay) return false;
+            Run(_c, "PRAGMA wal_autocheckpoint = 0", []); // or the VACUUM would also do the checkpoint, with the lock held
+            SQLitePCL.raw.sqlite3_progress_handler(_c.Handle, 1000, _ => GiveWay ? 1 : 0, null);
+            var done = false;
+            try { Run(_c, "VACUUM", []); done = true; }
+            catch (SqliteException e) when (e.SqliteErrorCode == SQLitePCL.raw.SQLITE_INTERRUPT) { return false; }
+            finally
             {
-                using var cmd = Cmd(sql, p);
-                cmd.Transaction = tx;
-                return cmd.ExecuteNonQuery();
-            });
-            tx.Commit();
+                // off again before any other write: it would be the one interrupted
+                SQLitePCL.raw.sqlite3_progress_handler(_c.Handle, 0, null, null);
+                if (!done) Run(_c, $"PRAGMA wal_autocheckpoint = {AutoCheckpoint}", []);
+            }
         }
+        try
+        {
+            using var c = Apart(SqliteOpenMode.ReadWrite);
+            Run(c, "PRAGMA wal_checkpoint(PASSIVE)", []);
+        }
+        finally
+        {
+            // little is left to do by now; with a reading under way the journal is just emptied later
+            Write(() => _disposed ? 0 : Run(_c, $"PRAGMA wal_autocheckpoint = {AutoCheckpoint}; PRAGMA wal_checkpoint(TRUNCATE)", []));
+        }
+        return true;
     }
 
-    private SqliteCommand Cmd(string sql, (string, object?)[] p)
+    /// <summary>A consistent, compacted copy at <paramref name="file"/>, which must not exist. It only reads: writes go on
+    /// meanwhile and are not in it.</summary>
+    internal void CopyTo(string file)
     {
-        var cmd = _c.CreateCommand();
+        // its own connection: the readers' query_only refuses writing the copy too
+        using var c = Apart(SqliteOpenMode.ReadOnly);
+        Run(c, "PRAGMA busy_timeout = 5000", []);
+        Run(c, "VACUUM INTO $f", [("$f", file)]);
+    }
+
+    private SqliteConnection Apart(SqliteOpenMode mode)
+    {
+        var c = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = FilePath, Mode = mode, Pooling = false }.ToString());
+        try { c.Open(); return c; }
+        catch { c.Dispose(); throw; }
+    }
+
+    private static int Run(SqliteConnection c, string sql, (string, object?)[] p)
+    {
+        using var cmd = Cmd(c, sql, p);
+        return cmd.ExecuteNonQuery();
+    }
+
+    private static List<T> Rows<T>(SqliteConnection c, string sql, Func<SqliteDataReader, T> map, (string, object?)[] p)
+    {
+        using var cmd = Cmd(c, sql, p);
+        using var r = cmd.ExecuteReader();
+        var list = new List<T>();
+        while (r.Read()) list.Add(map(r));
+        return list;
+    }
+
+    private static SqliteCommand Cmd(SqliteConnection c, string sql, (string, object?)[] p)
+    {
+        var cmd = c.CreateCommand();
         cmd.CommandText = sql;
         foreach (var (k, v) in p) cmd.Parameters.AddWithValue(k, v ?? DBNull.Value);
         return cmd;
@@ -185,8 +290,17 @@ public sealed class Db : IDisposable
 
     public static double? D(SqliteDataReader r, int i) => r.IsDBNull(i) ? null : r.GetDouble(i);
 
+    /// <summary>Closes the readers first (those under way have two seconds) and the writer last: the last connection to
+    /// close takes the journal into the file, and only the writer can.</summary>
     public void Dispose()
     {
+        if (_disposed) return;
+        _disposed = true;
+        var until = Environment.TickCount64 + 2000;
+        var free = 0;
+        while (free < MaxReaders && _slots.Wait((int)Math.Max(0, until - Environment.TickCount64))) free++;
+        using (var c = new SqliteConnection(_readers)) SqliteConnection.ClearPool(c);
         lock (_lock) _c.Dispose();
+        if (free > 0) _slots.Release(free); // whoever was waiting finds it closed
     }
 }
