@@ -5,8 +5,8 @@ namespace Pulso.Agent.Sensors;
 /// <summary>
 /// The graphics driver version as Windows has it installed now (NVML only knows the one loaded when the agent started,
 /// so a driver updated without restarting Pulso would be recorded under the old version). Read from the display
-/// adapters' registry key, which needs no rights, at most once every 30 s. With more than one adapter, the same pick
-/// as the sensors: NVIDIA first, then AMD, then Intel. Each in the number its maker shows: NVIDIA's 621.24, AMD's
+/// adapters' registry key, which needs no rights, at most once every 30 s. With more than one adapter, the one of the
+/// maker of the card the sensors read (<see cref="Prefer"/>); until that is known, NVIDIA first, then AMD, then Intel. Each in the number its maker shows: NVIDIA's 621.24, AMD's
 /// Adrenalin 24.5.1 (or Windows' number if it has none), Intel's 31.0.101.5590.
 /// </summary>
 public static class GpuDriver
@@ -14,7 +14,18 @@ public static class GpuDriver
     private const string Adapters = @"SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}";
     private static string? _cached;
     private static long _at = long.MinValue / 2;
+    private static GpuVendor? _vendor;
     private static readonly object Lock = new();
+
+    /// <summary>The maker of the card Pulso shows: only its driver counts from now on (null: any).</summary>
+    public static void Prefer(GpuVendor? vendor)
+    {
+        lock (Lock)
+        {
+            if (_vendor == vendor) return;
+            (_vendor, _cached, _at) = (vendor, null, long.MinValue / 2);
+        }
+    }
 
     public static string? Current()
     {
@@ -39,11 +50,12 @@ public static class GpuDriver
             if (k?.GetValue("ProviderName") is not string provider) continue;
             found.Add((provider, k.GetValue("DriverVersion") as string, k.GetValue("RadeonSoftwareVersion") as string));
         }
-        return Pick(found);
+        return Pick(found, _vendor);
     }
 
-    /// <summary>The version to show, from the adapters Windows lists (maker, Windows' version, AMD's Adrenalin one).</summary>
-    public static string? Pick(IEnumerable<(string Provider, string? Windows, string? Adrenalin)> adapters)
+    /// <summary>The version to show, from the adapters Windows lists (maker, Windows' version, AMD's Adrenalin one).
+    /// With a maker, only its adapters count.</summary>
+    public static string? Pick(IEnumerable<(string Provider, string? Windows, string? Adrenalin)> adapters, GpuVendor? vendor = null)
     {
         // whole names: «ATI» alone would also match Intel «Corporation»
         static int Rank(string p) =>
@@ -51,7 +63,8 @@ public static class GpuDriver
             : p.StartsWith("Advanced Micro Devices", StringComparison.OrdinalIgnoreCase) || p.StartsWith("AMD", StringComparison.OrdinalIgnoreCase)
               || p.StartsWith("ATI Technologies", StringComparison.OrdinalIgnoreCase) ? 2
             : p.StartsWith("Intel", StringComparison.OrdinalIgnoreCase) ? 1 : 0;
-        foreach (var a in adapters.Where(a => Rank(a.Provider) > 0).OrderByDescending(a => Rank(a.Provider)))
+        int? only = vendor switch { GpuVendor.Nvidia => 3, GpuVendor.Amd => 2, GpuVendor.Intel => 1, _ => null };
+        foreach (var a in adapters.Where(a => only is null ? Rank(a.Provider) > 0 : Rank(a.Provider) == only).OrderByDescending(a => Rank(a.Provider)))
         {
             var v = Rank(a.Provider) switch
             {
