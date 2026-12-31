@@ -93,7 +93,7 @@ public sealed class DetailView : Page
         };
         _side?.Body.Children.Add(_sideBody);
         seg.Changed += _ => _sideKey = "";
-        _timer.Tick += (_, _) => _ = Load();
+        _timer.Tick += (_, _) => { if (!Motion.Away) _ = Load(); }; // nothing to refresh for nobody
         Loaded += (_, _) => { Retime(); _timer.Start(); _ = Load(); };
         Scroll.SizeChanged += (_, _) => Fit();
         Unloaded += (_, _) => _timer.Stop();

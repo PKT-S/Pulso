@@ -376,30 +376,23 @@ public sealed class LineChart : FrameworkElement
     private double _last, _top;
     private int _pid = -1, _hash;
 
-    // .live-head::after: a ring that ripples out of the newest point. It is not part of the chart but laid over it
-    // (see Host): the chart is kept as a cached bitmap redrawn only when the data changes, so the ripple's frames only
-    // recompose that bitmap instead of redrawing the whole line every frame.
-    private readonly Ellipse _ring = new() { IsHitTestVisible = false, Width = 11, Height = 11, Opacity = 0, StrokeThickness = 1.5, HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top };
+    // The ripple of the newest point is not part of the chart but laid over it (see Host): the chart is kept as a cached
+    // bitmap redrawn only when the data changes, so the ripple's frames only recompose that bitmap instead of redrawing
+    // the whole line every frame.
+    private readonly HeadRipple _ripple;
     private readonly BitmapCache _cache = new() { SnapsToDevicePixels = false };
-    private readonly TranslateTransform _ringAt = new();
-    private Storyboard? _rippleSb;
-    private Color _ringColor;
 
     public LineChart()
     {
-        _ring.Stroke = new SolidColorBrush(Colors.Transparent);
-        var tg = new TransformGroup(); tg.Children.Add(new ScaleTransform(1, 1)); tg.Children.Add(_ringAt);
-        _ring.RenderTransform = tg; _ring.RenderTransformOrigin = new Point(0.5, 0.5);
+        _ripple = new HeadRipple(this);
         CacheMode = _cache;
-        Motion.HzChanged += () => { if (_rippleSb is not null) Ripple(_ringColor, true); };
-        IsVisibleChanged += (_, _) => { if (!IsVisible) StopRipple(); else InvalidateVisual(); };
     }
 
     /// <summary>The chart with its ripple laid over it, ready to place.</summary>
     public Grid Host(Thickness margin)
     {
         var g = new Grid { Margin = margin, MinHeight = MinHeight };
-        g.Children.Add(this); g.Children.Add(_ring);
+        g.Children.Add(this); g.Children.Add(_ripple.Ring);
         return g;
     }
 
@@ -466,7 +459,12 @@ public sealed class LineChart : FrameworkElement
         return Math.Ceiling(v / 500) * 500;
     }
 
-    private static readonly Pen GridPen = Palette.Frozen(new Pen(Palette.Brush(Palette.Track), 1) { DashStyle = Palette.Frozen(new DashStyle([2, 4], 0)) });
+    private static readonly Pen GridPen = Palette.Dashed(Palette.Brush(Palette.Track), 1, 2, 4);
+    private static readonly Pen PastRing = Palette.Frozen(new Pen(Palette.Brush(Palette.Neg, 0.35), 3));
+    private static readonly double[] YSteps = [0.5, 1, 2, 2.5, 5, 10, 20, 25, 50, 100, 200, 250, 500, 1000];
+    private HeightGradient? _fill, _hot; // made at the first drawing: Tone is set after the constructor
+    private Pen? _line;
+    private (Color C, Brush B)? _glow;
     private static readonly Typeface AxisFace = Palette.Face(Palette.Mono);
     private readonly Dictionary<string, FormattedText> _labels = [];
 
@@ -483,7 +481,7 @@ public sealed class LineChart : FrameworkElement
     {
         double W = ActualWidth, H = ActualHeight;
         dc.DrawRectangle(Brushes.Transparent, null, new Rect(0, 0, W, H));
-        if (W < 80 || H < 40) { StopRipple(); return; }
+        if (W < 80 || H < 40) { _ripple.Hide(); return; }
         var dpi = VisualTreeHelper.GetDpi(this).PixelsPerDip;
         // uPlot's layout: padding 12 top / 22 right, a 58px y axis on the left, a 24px x axis below
         double x0 = 58, x1 = W - 22, y0 = 12, y1 = H - 24, pw = x1 - x0, ph = y1 - y0;
@@ -492,8 +490,7 @@ public sealed class LineChart : FrameworkElement
         double Y(double v) => y1 - Math.Min(v, top) / top * ph;
 
         // y: dashed lines at a round step, at least 34px apart, labelled "10 ms"
-        double[] cand = [0.5, 1, 2, 2.5, 5, 10, 20, 25, 50, 100, 200, 250, 500, 1000];
-        var step = cand.FirstOrDefault(c => c / top * ph >= 34, top);
+        var step = YSteps.FirstOrDefault(c => c / top * ph >= 34, top);
         for (var v = 0.0; v <= top + 1e-9; v += step)
         {
             var y = Math.Round(Y(v)) + 0.5;
@@ -545,7 +542,7 @@ public sealed class LineChart : FrameworkElement
             dc.Pop();
         }
 
-        if (_pts.Count < 2) { StopRipple(); return; }
+        if (_pts.Count < 2) { _ripple.Hide(); return; }
         var (bx, by, has) = Columns(_pts);
 
         var line = new StreamGeometry();
@@ -568,66 +565,35 @@ public sealed class LineChart : FrameworkElement
         line.Freeze(); area.Freeze();
 
         var c = Tone;
-        var fill = new LinearGradientBrush { StartPoint = new Point(0, y0), EndPoint = new Point(0, y1), MappingMode = BrushMappingMode.Absolute };
-        fill.GradientStops.Add(new GradientStop(Palette.A(c, 0.32), 0));
-        fill.GradientStops.Add(new GradientStop(Palette.A(c, 0.08), 0.6));
-        fill.GradientStops.Add(new GradientStop(Palette.A(c, 0), 1));
         dc.PushClip(new RectangleGeometry(new Rect(x0 - 6, 0, Math.Max(0, pw + 12), Math.Max(0, y1))));
-        dc.DrawGeometry(Palette.Frozen(fill), null, area);
+        dc.DrawGeometry((_fill ??= HeightGradient.Under(c)).Between(y0, y1), null, area);
 
         Brush stroke = Palette.Brush(c);
         if (Threshold is { } thr)
         {
             double lo = Y(thr * 0.72), hi = Y(thr);
-            if (Math.Abs(lo - hi) > 0.5)
-            {
-                var sb = new LinearGradientBrush { StartPoint = new Point(0, lo), EndPoint = new Point(0, hi), MappingMode = BrushMappingMode.Absolute };
-                sb.GradientStops.Add(new GradientStop(c, 0)); sb.GradientStops.Add(new GradientStop(Palette.Neg, 1));
-                stroke = Palette.Frozen(sb);
-            }
+            if (Math.Abs(lo - hi) > 0.5) stroke = (_hot ??= new((c, 0), (Palette.Neg, 1))).Between(lo, hi);
         }
-        dc.DrawGeometry(null, new Pen(stroke, 2) { LineJoin = PenLineJoin.Round }, line);
+        if (_line is null || !ReferenceEquals(_line.Brush, stroke)) _line = Palette.Frozen(new Pen(stroke, 2) { LineJoin = PenLineJoin.Round });
+        dc.DrawGeometry(null, _line, line);
 
         if (Threshold is { } th)
-        {
-            var ring = new Pen(Palette.Brush(Palette.Neg, 0.35), 3);
             for (var k = 0; k < n; k++)
-                if (has[k] && by[k] >= th) dc.DrawEllipse(Palette.Brush(Palette.Neg), ring, new Point(X(bx[k]), Y(by[k])), 4, 4);
-        }
+                if (has[k] && by[k] >= th) dc.DrawEllipse(Palette.Brush(Palette.Neg), PastRing, new Point(X(bx[k]), Y(by[k])), 4, 4);
         dc.Pop();
 
         // live head: 9px dot with its glow, red when the newest value is past the threshold
         var hc = Threshold is { } t && lastV >= t ? Palette.Neg : c;
-        dc.DrawEllipse(new RadialGradientBrush(Palette.A(hc, 0.6), Palette.A(hc, 0)), null, last, 12, 12);
+        if (_glow is not { } glow || glow.C != hc) _glow = glow = (hc, Palette.Frozen(new RadialGradientBrush(Palette.A(hc, 0.6), Palette.A(hc, 0))));
+        dc.DrawEllipse(glow.B, null, last, 12, 12);
         dc.DrawEllipse(Palette.Brush(hc), null, last, 4.5, 4.5);
-        _ringAt.X = last.X - 5.5; _ringAt.Y = last.Y - 5.5;
-        _ring.Opacity = 1;
-        Ripple(hc);
+        _ripple.At(last, hc);
     }
 
     private Pen? _secondPen;
     private Pen SecondPen() => _secondPen ??= Palette.Frozen(new Pen(Palette.Brush(SecondTone, 0.85), 1.5)
         { LineJoin = PenLineJoin.Round, DashStyle = Palette.Frozen(new DashStyle([3, 2.5], 0)), DashCap = PenLineCap.Round });
 
-    private void Ripple(Color c, bool restart = false)
-    {
-        if (_rippleSb is not null && c == _ringColor && !restart) return;
-        _ringColor = c;
-        _rippleSb?.Stop();
-        var sb = new Storyboard { RepeatBehavior = RepeatBehavior.Forever };
-        var sx = new DoubleAnimation(1, 3.2, TimeSpan.FromSeconds(1.4)) { EasingFunction = Motion.Spring };
-        var sy = sx.Clone();
-        var fade = new ColorAnimation(Palette.A(c, 0.9), Palette.A(c, 0), TimeSpan.FromSeconds(1.4)) { EasingFunction = Motion.Spring };
-        Storyboard.SetTarget(sx, _ring); Storyboard.SetTargetProperty(sx, new PropertyPath("RenderTransform.Children[0].ScaleX"));
-        Storyboard.SetTarget(sy, _ring); Storyboard.SetTargetProperty(sy, new PropertyPath("RenderTransform.Children[0].ScaleY"));
-        Storyboard.SetTarget(fade, _ring); Storyboard.SetTargetProperty(fade, new PropertyPath("Stroke.Color"));
-        sb.Children.Add(sx); sb.Children.Add(sy); sb.Children.Add(fade);
-        Motion.Rate(sb);
-        sb.Begin();
-        _rippleSb = sb;
-    }
-
-    private void StopRipple() { _rippleSb?.Stop(); _rippleSb = null; _ring.Opacity = 0; }
 }
 
 /// <summary>Live.tsx EmptyTrace: a framed glow with an ECG line that keeps drawing itself, and a hint in the middle.</summary>
@@ -655,16 +621,16 @@ public sealed class EmptyTrace : Grid
         Children.Add(back); Children.Add(_glow); Children.Add(_path); Children.Add(Hint);
         MinHeight = 120;
         SizeChanged += (_, _) => Animate();
-        IsVisibleChanged += (_, _) => Animate();
-        Motion.HzChanged += Animate;
+        Motion.WhileSeen(this, Animate);
     }
 
-    /// <summary>stroke-dasharray 600 (a dash as long as the line, then as much gap), offset 1200 → 0 every 3.2 s.</summary>
+    /// <summary>stroke-dasharray 600 (a dash as long as the line, then as much gap), offset 1200 → 0 every 3.2 s; without animations, the
+    /// whole line, still.</summary>
     private void Animate()
     {
         foreach (var p in new[] { _glow, _path })
         {
-            if (!IsVisible || ActualWidth < 10) { p.BeginAnimation(Shape.StrokeDashOffsetProperty, null); continue; }
+            if (!IsVisible || Motion.Still || ActualWidth < 10) { p.BeginAnimation(Shape.StrokeDashOffsetProperty, null); p.StrokeDashArray = null; continue; }
             var len = ActualWidth / p.StrokeThickness;
             p.StrokeDashArray = [len, len];
             p.BeginAnimation(Shape.StrokeDashOffsetProperty, Motion.Rate(new DoubleAnimation(2 * len, 0, TimeSpan.FromSeconds(3.2)) { RepeatBehavior = RepeatBehavior.Forever }));

@@ -35,7 +35,7 @@ public sealed class FanSpin : FrameworkElement, IMover
         _rotor.Transform = _turn;
         AddVisualChild(_still); AddVisualChild(_rotor);
         VerticalAlignment = VerticalAlignment.Center;
-        IsVisibleChanged += (_, _) => Wake();
+        Motion.WhileSeen(this, Wake);
     }
 
     protected override int VisualChildrenCount => 2;
@@ -58,16 +58,17 @@ public sealed class FanSpin : FrameworkElement, IMover
 
     private void Wake()
     {
-        if (_on || !IsVisible || (_target == 0 && _speed < 0.5)) return;
+        if (_on || !IsVisible || Motion.Still || (_target == 0 && _speed < 0.5)) return;
         _on = true;
         Motion.Start(this);
     }
 
     public bool Step(double dt)
     {
-        if (!IsVisible) { _on = false; return false; }
+        if (!IsVisible || Motion.Still) { _on = false; return false; }
         // spin up and down over about half a second, as a fan does
-        _speed += (_target - _speed) * (1 - Math.Exp(-dt / 0.45));
+        // at the 30 frames a second of a game, at most 20° a frame: more would seem to flicker or turn backwards
+        _speed += (Math.Min(_target, 20 * Motion.Hz) - _speed) * (1 - Math.Exp(-dt / 0.45));
         if (_target == 0 && _speed < 0.5) { _speed = 0; _on = false; return false; }
         _turn.Angle = (_turn.Angle + _speed * dt) % 360;
         return true;

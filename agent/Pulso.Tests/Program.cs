@@ -100,6 +100,30 @@ static void SameFrames(IReadOnlyList<ushort> expected, ushort[] actual)
     True(expected.SequenceEqual(actual), "los frames no son los mismos o cambiaron de orden");
 }
 
+// Lets WPF's clocks advance: a storyboard taken off lets go of its target at the next tick.
+static void PumpUi()
+{
+    var frame = new System.Windows.Threading.DispatcherFrame();
+    var timer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(60) };
+    timer.Tick += (_, _) => { timer.Stop(); frame.Continue = false; };
+    timer.Start();
+    System.Windows.Threading.Dispatcher.PushFrame(frame);
+}
+
+// WPF's controls and its animation clock want a thread of their own kind.
+static void OnUiThread(Action body)
+{
+    Exception? error = null;
+    var t = new Thread(() =>
+    {
+        try { body(); } catch (Exception e) { error = e; }
+        finally { System.Windows.Threading.Dispatcher.CurrentDispatcher.InvokeShutdown(); }
+    });
+    t.SetApartmentState(ApartmentState.STA);
+    t.Start(); t.Join();
+    if (error is not null) throw new Exception(error.Message, error);
+}
+
 Console.OutputEncoding = System.Text.Encoding.UTF8;
 Console.WriteLine("Pulso · tests");
 
@@ -676,6 +700,140 @@ Test("Aviso «el servidor va a tirones» y el de tu conexión, por separado", ()
     for (var t = 30; t < 35 && got is null; t++) got = c.Check(S(t, """{"internetPing":60}"""));
     True(got is { Key: "ping" } && got.Text.Contains("conexión"), $"avisa de tu conexión: {got?.Text}");
 });
+
+Test("Widget guardado: un mensaje por segundo, y la racha de tirones se cuenta igual", () =>
+{
+    Eq(10, LiveClient.RateFor(inGame: true, away: false), "en partida y a la vista");
+    Eq(1, LiveClient.RateFor(inGame: true, away: true), "en partida y guardado");
+    Eq(1, LiveClient.RateFor(inGame: false, away: false), "sin partida");
+    static Snapshot S(long sec, params int[] ids) => new()
+    {
+        Game = "Deadlock", Now = sec * 1000, LastEventId = ids.Length > 0 ? ids[0] : 0,
+        Raw = System.Text.Json.JsonDocument.Parse($$"""{"events":[{{string.Join(",", ids.Select(i => $$"""{"id":{{i}}}"""))}}]}""").RootElement.Clone(),
+    };
+    var a = new Alerts();
+    Eq(null, a.Check(S(10, 3, 2, 1)), "los de antes de abrir no cuentan");
+    Eq(null, a.Check(S(11, 6, 5, 4, 3, 2, 1)), "tres de golpe");
+    Eq(null, a.Check(S(12, 6, 5, 4, 3, 2, 1)), "los mismos no se cuentan otra vez");
+    True(a.Check(S(13, 9, 8, 7, 6, 5, 4)) is { Key: "streak" } r && r.Text.Contains("6 en 30 s"), "seis en dos mensajes: racha");
+});
+
+Test("Mensaje del agente: se lee de una vez y no depende del búfer donde llegó", () =>
+{
+    var bytes = System.Text.Encoding.UTF8.GetBytes("""{"now":5000,"game":{"name":"Deadlock","pid":7,"recording":true},"fps":141.5,"cpu":{"cores":[10,30]},"frames":[[1.5,7.1],[1.6,40]]}""");
+    var s = LiveClient.Parse(bytes);
+    Array.Fill(bytes, (byte)'x'); // the next message lands on the same buffer
+    Eq("Deadlock", s.Game, "juego"); Eq(7, s.Pid, "pid"); Near(141.5, s.Fps, 0.01, "fps"); Near(20, s.CpuLoad, 0.01, "CPU");
+    Eq(2, s.Frames.Count, "frames"); Eq((1.6, 40.0), s.Frames[1], "el último frame");
+    Near(141.5, s.Raw.GetProperty("fps").GetDouble(), 0.01, "el mensaje entero sigue ahí");
+});
+
+Test("Animaciones: 30 por segundo en partida, y nada se mueve guardado o sin animaciones de Windows", () => OnUiThread(() =>
+{
+    var system = Motion.Reduced;
+    try
+    {
+        Motion.SetReduced(false); Motion.SetHz(240);
+        Eq(240, Motion.Hz, "a la vista, los de la pantalla");
+        Motion.SetPlaying(true);
+        Eq(30, Motion.Hz, "en partida");
+        double at = 0;
+        var spring = new Spring(120, 20, 0.001, v => at = v);
+        spring.To(1);
+        Eq(0.0, at, "un muelle tarda");
+        Motion.SetAway(true);
+        Eq(1.0, at, "al guardarlo, llega ya a su sitio");
+        spring.To(0);
+        Eq(0.0, at, "guardado, los cambios son inmediatos");
+        Motion.SetAway(false); Motion.SetPlaying(false);
+        Eq(240, Motion.Hz, "al volver");
+
+        static System.Windows.Media.Animation.DoubleAnimation Slide() => new(0, 1, TimeSpan.FromSeconds(1)) { BeginTime = TimeSpan.FromSeconds(1) };
+        Eq(TimeSpan.FromSeconds(1), Motion.Rate(Slide()).Duration.TimeSpan, "con animaciones, dura lo suyo");
+        Motion.SetReduced(true);
+        True(Motion.Still, "sin animaciones de Windows, quieto");
+        True(Motion.Rate(Slide()).Duration.TimeSpan < TimeSpan.FromMilliseconds(5), "sin ellas, acaba ya");
+    }
+    finally { Motion.SetPlaying(false); Motion.SetAway(false); Motion.SetReduced(system); }
+}));
+
+Test("Animaciones sin fin: solo escuchan mientras se ven", () => OnUiThread(() =>
+{
+    var host = new System.Windows.Controls.Grid();
+    using var window = new System.Windows.Interop.HwndSource(new System.Windows.Interop.HwndSourceParameters("test", 100, 100) { WindowStyle = 0 }) { RootVisual = host };
+    var system = Motion.Reduced;
+    try
+    {
+        Motion.SetReduced(false); Motion.SetHz(60);
+        var e = new System.Windows.Controls.Border();
+        var calls = 0;
+        Motion.WhileSeen(e, () => calls++);
+        Motion.SetHz(120);
+        Eq(0, calls, "fuera de la ventana no escucha");
+        host.Children.Add(e);
+        Eq(1, calls, "al aparecer");
+        Motion.SetHz(144);
+        Eq(2, calls, "a la vista, se entera");
+        Motion.SetHz(144);
+        Eq(2, calls, "lo mismo no es un cambio");
+        host.Children.Remove(e);
+        Eq(3, calls, "al irse");
+        Motion.SetHz(60);
+        Eq(3, calls, "ya fuera, no");
+
+        // the real controls: animated while they are in the window, still once put away
+        var mark = new MarkView();
+        var trace = ((System.Windows.Controls.Canvas)mark.Child).Children.OfType<System.Windows.Shapes.Path>().Last();
+        True(!trace.HasAnimatedProperties, "el logotipo no se anima antes de verse");
+        host.Children.Add(mark);
+        True(trace.HasAnimatedProperties, "a la vista, se dibuja solo");
+        Motion.SetAway(true);
+        True(!trace.HasAnimatedProperties, "guardado, parado");
+        Motion.SetAway(false);
+        True(trace.HasAnimatedProperties, "de vuelta, otra vez");
+        mark.Visibility = System.Windows.Visibility.Collapsed;
+        True(!trace.HasAnimatedProperties, "oculto, parado");
+
+        var pill = new StatusPill();
+        var ring = ((System.Windows.Controls.Grid)((System.Windows.Controls.StackPanel)pill.Child).Children[0]).Children.OfType<System.Windows.Shapes.Ellipse>().Last();
+        bool Ripples() { PumpUi(); return ring.RenderTransform.HasAnimatedProperties; }
+        host.Children.Add(pill);
+        pill.Show("Fluido", Palette.Pos);
+        True(Ripples(), "la insignia ondula");
+        pill.Show("Tirones", Palette.Neg);
+        True(Ripples(), "y sigue al cambiar de color");
+        pill.Show("En pausa", Palette.Muted, ripple: false);
+        True(!Ripples(), "en pausa, quieta");
+        pill.Show("Fluido", Palette.Pos);
+        Motion.SetAway(true);
+        True(!Ripples(), "guardada, quieta");
+        Motion.SetAway(false);
+        True(Ripples(), "de vuelta, ondula");
+
+        var chart = new System.Windows.Controls.Border();
+        var head = new HeadRipple(chart);
+        host.Children.Add(chart); host.Children.Add(head.Ring);
+        bool Runs() { PumpUi(); return ((System.Windows.Media.TransformGroup)head.Ring.RenderTransform).Children[0].HasAnimatedProperties; }
+        True(!Runs(), "sin puntos no hay onda");
+        head.At(new System.Windows.Point(20, 20), Palette.Frames);
+        True(Runs(), "con el último punto, sí");
+        chart.Visibility = System.Windows.Visibility.Hidden;
+        True(!Runs() && head.Ring.Opacity == 0, "gráfica oculta, parada");
+        chart.Visibility = System.Windows.Visibility.Visible;
+        True(Runs() && head.Ring.Opacity == 1, "a la vista, otra vez sin esperar datos");
+        head.Hide();
+        True(!Runs(), "sin datos, parada");
+
+        // a card comes in from transparent, and its Completed is what leaves it opaque
+        Motion.SetReduced(true);
+        var card = new System.Windows.Controls.Border();
+        host.Children.Add(card);
+        Ui.Enter(card, 0.3);
+        PumpUi(); PumpUi();
+        True(card.Opacity == 1 && card.RenderTransform is not System.Windows.Media.TransformGroup, "sin animaciones de Windows, la tarjeta está ya en su sitio");
+    }
+    finally { Motion.SetAway(false); Motion.SetReduced(system); }
+}));
 
 Test("Nombre del kit de RAM desde su referencia", () =>
 {

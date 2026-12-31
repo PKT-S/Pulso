@@ -62,6 +62,7 @@ public sealed partial class WidgetWindow : Window
     private readonly FullView _full = new();
     private readonly ScaleTransform _fullScale = new(1, 1);
     private Snapshot? _last;
+    private LiveClient? _client;
 
     private Mode _mode = (Mode)(-1);
     private double _scale = -1;
@@ -109,7 +110,7 @@ public sealed partial class WidgetWindow : Window
             if (_preview && Environment.GetEnvironmentVariable("PULSO_WIDGET_DEMO") == "1") { Demo(); return; }
             if (Environment.GetEnvironmentVariable("PULSO_WIDGET_DEMO") == "live") { DemoLive(); return; }
             if (Environment.GetEnvironmentVariable("PULSO_WIDGET_DEMO") == "full") { DemoFull(); return; }
-            var client = new LiveClient(s => Dispatcher.InvokeAsync(() => Render(s)), ok => Dispatcher.InvokeAsync(() => SetOnline(ok)));
+            var client = _client = new LiveClient(s => Dispatcher.InvokeAsync(() => Render(s)), ok => Dispatcher.InvokeAsync(() => SetOnline(ok)));
             _ = Task.Run(() => client.RunAsync(_cts.Token));
         };
         // Some games push other windows down: stay on top when anything else takes the foreground.
@@ -186,7 +187,7 @@ public sealed partial class WidgetWindow : Window
     {
         _offline.Visibility = ok ? Visibility.Collapsed : Visibility.Visible;
         _root.Opacity = ok ? 1 : 0.12;
-        if (!ok) { OfflineSeen(); PassClicks(false); }
+        if (!ok) { Motion.SetPlaying(false); OfflineSeen(); PassClicks(false); }
     }
 
     private void Render(Snapshot? s)
@@ -194,7 +195,7 @@ public sealed partial class WidgetWindow : Window
         _last = s;
         Watch(s);
         // the red edge belongs to the live view: not over «Análisis» or a session
-        if (s is { LastEventId: > 0 } && _lastEvent >= 0 && s.LastEventId != _lastEvent && _page == PageKind.Live) Flash();
+        if (s is { LastEventId: > 0 } && _lastEvent >= 0 && s.LastEventId != _lastEvent && _page == PageKind.Live && !Motion.Away) Flash();
         if (s is not null) _lastEvent = s.LastEventId;
         if (_mode == Mode.Full) { if (_page == PageKind.Live) _full.Update(s ?? new Snapshot()); else if (_page == PageKind.Analysis) _analysis?.Live(s); return; }
         if (_bar is not null) _bar.ChartOn = s?.Game is not null;
@@ -275,7 +276,8 @@ public sealed partial class WidgetWindow : Window
         a.KeyFrames.Add(new EasingDoubleKeyFrame(0, KeyTime.FromTimeSpan(TimeSpan.FromSeconds(1.1)), Motion.Spring));
         a.Completed += (_, _) => { if (_flash.Opacity <= 0.001) _flash.Visibility = Visibility.Collapsed; };
         _flash.Visibility = Visibility.Visible;
-        _flash.BeginAnimation(OpacityProperty, Motion.Rate(a));
+        Timeline.SetDesiredFrameRate(a, Motion.Hz); // not Motion.Rate: it is a light, not a movement, so it stays without animations too
+        _flash.BeginAnimation(OpacityProperty, a);
     }
 
     // ------------------------------------------------------------------ layout
