@@ -86,6 +86,8 @@ Funciona mejor con:
 
 - **GPU NVIDIA**: el límite de consumo, qué frena la GPU, su reloj máximo y la versión del driver salen de NVML
   (viene con el driver de NVIDIA). Con AMD o Intel se ven la temperatura, la carga, el reloj y la VRAM, pero no eso.
+- **Varias gráficas**: Pulso mira la dedicada con más memoria, no la integrada del procesador. Para elegir otra
+  está `gpu.txt` (*Elegir la gráfica*, más abajo).
 - **Ryzen X3D de dos CCD** (7900X3D, 7950X3D, 9900X3D, 9950X3D): el análisis de qué CCD usa el juego y si está en el
   de V-Cache. En otras CPU esa parte no aparece.
 - Los nombres de los ventiladores dependen de la placa: Pulso elige solo cuál es el de la CPU, y en el menú del
@@ -182,6 +184,10 @@ se queda ese trozo de pantalla como la barra de tareas: las ventanas maximizadas
 
 - Se graba solo: un juego que lleva 15 s en primer plano a pantalla completa (o listado en
   `%LOCALAPPDATA%\Pulso\games.txt`) abre una sesión; termina cuando cierras el juego. Menos de 2 min se descarta.
+- **Elegir la gráfica** (solo si tienes varias y Pulso no mira la que quieres): crea
+  `%LOCALAPPDATA%\Pulso\gpu.txt` con parte de su nombre en una línea (`RTX 4070`, `Arc A770`) y reinicia el agente.
+  Con dos NVIDIA o AMD iguales, pon su identificador (`/gpu-nvidia/1`): `agent.log` los lista. Si ninguna
+  coincide, elige Pulso. No pongas la integrada de AMD salvo que la necesites: en algún equipo, leerla cierra el agente.
 - Datos: `%ProgramData%\Pulso\pulso.db` (SQLite) y `agent.log`, legibles solo por administradores.
   Sin administrador (desarrollo) van a `%LOCALAPPDATA%\Pulso`. La primera vez copia la base de datos antigua.
 - Como administrador lee además la temperatura y el consumo de la CPU (driver PawnIO) y detecta el servidor de
@@ -262,6 +268,7 @@ ese script, sin cambiar la política del sistema).
 
 ```powershell
 cd agent; dotnet run --project Pulso.Agent -- --track MiJuego.exe --min-minutes 0.5   # forzar un proceso
+dotnet run --project Pulso.Agent -- --gpu "RTX 4070"   # forzar una gráfica (manda sobre gpu.txt)
 ```
 
 Diagnóstico (solo con `--debug`, por la tubería): `/api/debug/presenters` (qué procesos presentan frames) y
